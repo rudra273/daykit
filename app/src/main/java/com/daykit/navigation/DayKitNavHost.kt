@@ -46,6 +46,7 @@ import com.daykit.feature.eventlight.ui.EventLightScreen
 import com.daykit.feature.expense.ui.ExpenseScreen
 import com.daykit.feature.filelocker.ui.FileLockerScreen
 import com.daykit.feature.focus.ui.FocusScreen
+import com.daykit.feature.focus.ui.FocusTab
 import com.daykit.feature.habit.ui.HabitScreen
 import com.daykit.feature.home.ui.HomeScreen
 import com.daykit.feature.imagetool.ui.ImageToolScreen
@@ -211,6 +212,14 @@ fun DayKitNavHost(
                 container = container,
                 onBack = back,
                 onMonitorNeeded = onAppLockSelectionChanged,
+            )
+        }
+        opaqueComposable(Routes.TOOL_FOCUS_TIMER) {
+            FocusScreen(
+                container = container,
+                onBack = back,
+                onMonitorNeeded = onAppLockSelectionChanged,
+                initialTab = FocusTab.Timer,
             )
         }
         opaqueComposable(Routes.TOOL_HABITS) { HabitScreen(container = container, onBack = back) }

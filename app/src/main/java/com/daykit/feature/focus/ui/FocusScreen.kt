@@ -92,6 +92,7 @@ import com.daykit.feature.focus.data.FocusSchedule
 import com.daykit.feature.focus.data.FocusSuggestionFilter
 import com.daykit.feature.focus.data.FocusUsageTracker
 import com.daykit.feature.focus.service.FocusScheduleScheduler
+import com.daykit.feature.widget.updateDayflowWidgets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -104,10 +105,11 @@ private sealed interface FocusEditor {
     data class Schedule(val existing: FocusSchedule?) : FocusEditor
 }
 
-private enum class FocusTab(val label: String) {
+enum class FocusTab(val label: String) {
     Apps("Apps"),
     Routines("Routines"),
     Shorts("Shorts"),
+    Timer("Timer"),
 }
 
 /**
@@ -134,6 +136,7 @@ fun FocusScreen(
     container: AppContainer,
     onBack: (() -> Unit)?,
     onMonitorNeeded: () -> Unit,
+    initialTab: FocusTab = FocusTab.Apps,
 ) {
     var editor by remember { mutableStateOf<FocusEditor?>(null) }
 
@@ -200,6 +203,7 @@ fun FocusScreen(
             onBack = onBack,
             onMonitorNeeded = onMonitorNeeded,
             onEdit = { editor = it },
+            initialTab = initialTab,
         )
     }
 }
@@ -225,6 +229,7 @@ private fun FocusHome(
     onBack: (() -> Unit)?,
     onMonitorNeeded: () -> Unit,
     onEdit: (FocusEditor) -> Unit,
+    initialTab: FocusTab = FocusTab.Apps,
 ) {
     val context = LocalContext.current
     val errors = rememberErrorReporter()
@@ -235,6 +240,9 @@ private fun FocusHome(
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val appLimits by container.focusAppLimitRepository
         .observeAppLimits()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val pomodoroSessions by container.dayflowRepository
+        .observeSessions()
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
     var installedApps by remember { mutableStateOf<List<InstalledApp>?>(null) }
@@ -272,6 +280,7 @@ private fun FocusHome(
             nowMillis = System.currentTimeMillis()
             armed = container.focusScheduleRepository.armedSchedules()
             todayUsage = container.focusAppLimitRepository.getTodayUsageMap()
+            container.dayflowRepository.currentSession()
             delay(1000L)
         }
     }
@@ -344,7 +353,7 @@ private fun FocusHome(
         nowMillis = nowMillis,
     )
 
-    var selectedTab by rememberSaveable { mutableStateOf(FocusTab.Apps) }
+    var selectedTab by rememberSaveable { mutableStateOf(initialTab) }
     val shortVideoState = rememberShortVideoUiState(
         onOpeningSettings = { container.sensitiveKeyManager.expectingActivityResult = it },
         onLockedMessage = { errors.show(it) },
@@ -607,6 +616,45 @@ private fun FocusHome(
 
                     FocusTab.Shorts -> {
                         shortVideoTabItems(state = shortVideoState)
+                    }
+
+                    FocusTab.Timer -> {
+                        pomodoroTabItems(
+                            sessions = pomodoroSessions,
+                            nowMillis = nowMillis,
+                            onStartWork = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                errors.launchGuarded("Couldn't start focus session.") {
+                                    container.dayflowRepository.start("work")
+                                    updateDayflowWidgets(context)
+                                }
+                            },
+                            onStartBreak = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                errors.launchGuarded("Couldn't start break.") {
+                                    container.dayflowRepository.start("break")
+                                    updateDayflowWidgets(context)
+                                }
+                            },
+                            onPause = {
+                                errors.launchGuarded("Couldn't pause session.") {
+                                    container.dayflowRepository.pause()
+                                    updateDayflowWidgets(context)
+                                }
+                            },
+                            onResume = {
+                                errors.launchGuarded("Couldn't resume session.") {
+                                    container.dayflowRepository.resume()
+                                    updateDayflowWidgets(context)
+                                }
+                            },
+                            onStop = {
+                                errors.launchGuarded("Couldn't stop session.") {
+                                    container.dayflowRepository.stop()
+                                    updateDayflowWidgets(context)
+                                }
+                            },
+                        )
                     }
                 }
             }

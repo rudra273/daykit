@@ -28,14 +28,23 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.EventNote
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.TaskAlt
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.WaterDrop
 import com.daykit.core.designsystem.tabularNums
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -56,12 +65,15 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -83,7 +95,19 @@ import com.daykit.core.permissions.AppLockPermissionChecker
 import com.daykit.core.util.Money
 import com.daykit.core.util.TimeFormat
 import com.daykit.feature.applock.domain.InstalledApp
+import com.daykit.feature.dayflow.data.ActivityCatalog
+import com.daykit.feature.dayflow.data.ActivityDefinition
+import com.daykit.feature.dayflow.data.ActivityInsights
+import com.daykit.feature.dayflow.data.DayflowActivityLogEntity
+import com.daykit.feature.dayflow.data.DayflowDayEntity
+import com.daykit.feature.dayflow.data.DayflowPlanItemEntity
 import com.daykit.feature.dayflow.data.focusedMinutesOn
+import com.daykit.feature.dayflow.data.moodOptionFor
+import com.daykit.feature.dayflow.ui.DayflowProgressBar
+import com.daykit.feature.dayflow.ui.LogActivitySheet
+import com.daykit.feature.dayflow.ui.PlanItemSheet
+import com.daykit.feature.dayflow.ui.activityIconFor
+import com.daykit.feature.dayflow.ui.dayflowAccentColor
 import com.daykit.feature.focus.data.ArmedSchedule
 import com.daykit.feature.focus.data.FocusAppLimit
 import com.daykit.feature.focus.data.FocusUsageTracker
@@ -122,8 +146,12 @@ fun TodayScreen(
     onOpenTool: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val zone = remember { ZoneId.systemDefault() }
+
+    var planSheetState by remember { mutableStateOf<Pair<LocalDate, DayflowPlanItemEntity?>?>(null) }
+    var logSheetState by remember { mutableStateOf<Triple<ActivityDefinition, LocalDate, DayflowActivityLogEntity?>?>(null) }
 
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var todayUsage by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
@@ -164,10 +192,28 @@ fun TodayScreen(
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val moodHistory by remember { container.dayflowRepository.observeMoodHistory() }
         .collectAsStateWithLifecycle(initialValue = emptyList())
+    val todayPlan by remember(today) { container.dayflowRepository.observePlanItemsForDate(today) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val tomorrowPlan by remember(today) { container.dayflowRepository.observePlanItemsForDate(today.plusDays(1)) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val todayDayflow by remember(today) { container.dayflowRepository.observeDay(today) }
+        .collectAsStateWithLifecycle(initialValue = null)
+    val allActivitiesCatalog by remember { container.dayflowRepository.observeAllActivitiesCatalog() }
+        .collectAsStateWithLifecycle(initialValue = ActivityCatalog.mergeAllWithStored(emptyList()))
+    val allActivityLogs by remember { container.dayflowRepository.observeAllActivityLogs() }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
     val appLimits by remember { container.focusAppLimitRepository.observeAppLimits() }
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val focusBlocks by remember { container.focusRepository.observeFocusBlocks() }
         .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val enabledActivities = remember(allActivitiesCatalog) { allActivitiesCatalog.filter { it.enabled } }
+    val allActivitiesById = remember(allActivitiesCatalog) { allActivitiesCatalog.associateBy { it.id } }
+    val todayActivityLogs = remember(allActivityLogs, today) {
+        val key = today.toString()
+        allActivityLogs.filter { it.date == key }
+    }
+    val planLeftToday = todayPlan.count { !it.completed }
 
     val week = TodayStats.lastSevenDays(today)
     val weekLabels = week.map { it.dayOfWeek.getDisplayName(TextStyle.NARROW, Locale.getDefault()) }
@@ -230,7 +276,7 @@ fun TodayScreen(
             item(key = "hero") {
                 HeroCard(
                     greeting = greetingFor(LocalTime.now(zone)),
-                    summary = daySummary(buildHabits.size - habitsDone, dueToday),
+                    summary = daySummary(planLeftToday, buildHabits.size - habitsDone, dueToday),
                     score = dayScore,
                     rings = listOf(
                         Ring(habitRing, accents.green),
@@ -250,11 +296,62 @@ fun TodayScreen(
 
             item(key = "actions") {
                 Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                    QuickAction("Journal", Icons.Rounded.AutoAwesome, accents.indigo, Modifier.weight(1f)) { onOpenTool(Routes.TOOL_DAYFLOW) }
+                    QuickAction("Dayflow", Icons.Rounded.AutoAwesome, accents.indigo, Modifier.weight(1f)) { onOpenTool(Routes.TOOL_DAYFLOW) }
                     QuickAction("Focus", Icons.Rounded.HourglassTop, accents.red, Modifier.weight(1f)) { onOpenTool(Routes.TOOL_FOCUS) }
                     QuickAction("Expense", Icons.Rounded.AccountBalanceWallet, accents.pink, Modifier.weight(1f)) { onOpenTool(Routes.TOOL_EXPENSES) }
                     QuickAction("Remind", Icons.Rounded.NotificationsActive, accents.orange, Modifier.weight(1f)) { onOpenTool(Routes.TOOL_REMINDERS) }
                 }
+            }
+
+            item(key = "dayflow-plan") {
+                TodayPlanCard(
+                    todayItems = todayPlan,
+                    tomorrowCount = tomorrowPlan.size,
+                    accent = accents.blue,
+                    tomorrowAccent = accents.indigo,
+                    onOpen = { onOpenTool(Routes.TOOL_DAYFLOW) },
+                    onAddToday = { planSheetState = today to null },
+                    onPlanTomorrow = { planSheetState = today.plusDays(1) to null },
+                    onEditItem = { item -> planSheetState = today to item },
+                    onToggle = { item ->
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        scope.launch {
+                            container.dayflowRepository.togglePlanItem(item.id, !item.completed)
+                        }
+                    },
+                )
+            }
+
+            item(key = "dayflow-activities") {
+                TodayActivitiesCard(
+                    today = today,
+                    enabledActivities = enabledActivities,
+                    allActivitiesById = allActivitiesById,
+                    todayLogs = todayActivityLogs,
+                    allLogs = allActivityLogs,
+                    zone = zone,
+                    accent = accents.teal,
+                    onOpen = { onOpenTool(Routes.TOOL_DAYFLOW) },
+                    onQuickAddWater = { amountMl, unit ->
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        scope.launch {
+                            container.dayflowRepository.logActivity(
+                                activityId = ActivityCatalog.ID_WATER,
+                                date = today,
+                                value = amountMl,
+                                unit = unit,
+                            )
+                        }
+                    },
+                    onLogActivity = { act -> logSheetState = Triple(act, today, null) },
+                    onEditLog = { log ->
+                        val act = allActivitiesById[log.activityId]
+                        if (act != null) {
+                            val d = runCatching { LocalDate.parse(log.date) }.getOrElse { today }
+                            logSheetState = Triple(act, d, log)
+                        }
+                    },
+                )
             }
 
             item(key = "habits") {
@@ -316,7 +413,7 @@ fun TodayScreen(
                     minutes = pomodoroWeek,
                     labels = weekLabels,
                     accent = accents.indigo,
-                    onOpen = { onOpenTool(Routes.TOOL_DAYFLOW) },
+                    onOpen = { onOpenTool(Routes.TOOL_FOCUS_TIMER) },
                 )
             }
 
@@ -326,6 +423,7 @@ fun TodayScreen(
                     week = week,
                     labels = weekLabels,
                     moods = moods,
+                    todayDay = todayDayflow,
                     accent = accents.purple,
                     onOpen = { onOpenTool(Routes.TOOL_DAYFLOW) },
                 )
@@ -353,6 +451,99 @@ fun TodayScreen(
             subtitle = today.format(java.time.format.DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.getDefault())),
             height = AppTopBarCompactHeight,
             modifier = Modifier.align(Alignment.TopCenter),
+        )
+    }
+
+    planSheetState?.let { (initialDate, existingItem) ->
+        PlanItemSheet(
+            today = today,
+            initialDate = initialDate,
+            existing = existingItem,
+            onSave = { date, title, note, priority ->
+                planSheetState = null
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                scope.launch {
+                    if (existingItem != null) {
+                        container.dayflowRepository.updatePlanItem(
+                            existingItem.copy(
+                                date = date.toString(),
+                                title = title,
+                                note = note,
+                                priority = priority,
+                            ),
+                        )
+                    } else {
+                        container.dayflowRepository.addPlanItem(date, title, note, priority)
+                    }
+                }
+            },
+            onDelete = if (existingItem != null) {
+                {
+                    val id = existingItem.id
+                    planSheetState = null
+                    scope.launch { container.dayflowRepository.deletePlanItem(id) }
+                }
+            } else null,
+            onDismiss = { planSheetState = null },
+        )
+    }
+
+    logSheetState?.let { (activity, initialDate, existingLog) ->
+        LogActivitySheet(
+            activity = activity,
+            today = today,
+            initialDate = initialDate,
+            existing = existingLog,
+            onSave = { date, spanDays, value, secondaryValue, unit, tag, costMinor, note ->
+                logSheetState = null
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                scope.launch {
+                    if (existingLog != null) {
+                        container.dayflowRepository.updateActivityLog(
+                            existingLog.copy(
+                                date = date.toString(),
+                                value = value,
+                                secondaryValue = secondaryValue,
+                                unit = unit,
+                                tag = tag,
+                                costMinor = costMinor,
+                                note = note,
+                            ),
+                        )
+                    } else if (spanDays > 1) {
+                        container.dayflowRepository.logActivityRange(
+                            activityId = activity.id,
+                            startDate = date,
+                            spanDays = spanDays,
+                            value = value,
+                            secondaryValue = secondaryValue,
+                            unit = unit,
+                            tag = tag,
+                            costMinor = costMinor,
+                            note = note,
+                        )
+                    } else {
+                        container.dayflowRepository.logActivity(
+                            activityId = activity.id,
+                            date = date,
+                            value = value,
+                            secondaryValue = secondaryValue,
+                            unit = unit,
+                            tag = tag,
+                            costMinor = costMinor,
+                            note = note,
+                        )
+                    }
+                }
+            },
+            onDelete = if (existingLog != null) {
+                {
+                    val id = existingLog.id
+                    logSheetState = null
+                    scope.launch { container.dayflowRepository.deleteActivityLog(id) }
+                }
+            } else null,
+            onDismiss = { logSheetState = null },
         )
     }
 }
@@ -777,11 +968,443 @@ private fun LimitRow(limit: FocusAppLimit, app: InstalledApp?, usedMillis: Long)
 }
 
 @Composable
+private fun TodayPlanCard(
+    todayItems: List<DayflowPlanItemEntity>,
+    tomorrowCount: Int,
+    accent: Color,
+    tomorrowAccent: Color,
+    onOpen: () -> Unit,
+    onAddToday: () -> Unit,
+    onPlanTomorrow: () -> Unit,
+    onEditItem: (DayflowPlanItemEntity) -> Unit,
+    onToggle: (DayflowPlanItemEntity) -> Unit,
+) {
+    val done = todayItems.count { it.completed }
+    val orange = MaterialTheme.extendedColors.accents.orange
+    val subtitle = when {
+        todayItems.isEmpty() && tomorrowCount > 0 -> "$tomorrowCount planned for tomorrow"
+        todayItems.isEmpty() -> "Plan your day or tomorrow"
+        tomorrowCount > 0 -> "$done of ${todayItems.size} done · $tomorrowCount for tomorrow"
+        else -> "$done of ${todayItems.size} done today"
+    }
+    AppCard {
+        CardHeader(Icons.Rounded.Checklist, accent, "Daily Plan", subtitle, onOpen)
+        Spacer(Modifier.height(Spacing.md))
+        if (todayItems.isEmpty()) {
+            EmptyHint("Nothing planned for today yet.", "Add a task", accent, onAddToday)
+        } else {
+            todayItems.take(4).forEachIndexed { idx, item ->
+                val fill by animateColorAsState(if (item.completed) accent else Color.Transparent, label = "todayPlanFill")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onEditItem(item) }
+                        .padding(vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(MinTouchTarget)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Checkbox, onClick = { onToggle(item) }),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(fill)
+                                .border(2.dp, if (item.completed) accent else MaterialTheme.extendedColors.textTertiary, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (item.completed) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(Spacing.xs))
+                    if (item.priority > 0 && !item.completed) {
+                        Icon(
+                            Icons.Rounded.Star,
+                            contentDescription = "Top priority",
+                            tint = orange,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (item.completed) MaterialTheme.extendedColors.textMuted else MaterialTheme.colorScheme.onSurface,
+                        textDecoration = if (item.completed) TextDecoration.LineThrough else TextDecoration.None,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (idx < todayItems.take(4).lastIndex) {
+                    HorizontalDivider(
+                        color = MaterialTheme.extendedColors.divider,
+                        modifier = Modifier.padding(start = 44.dp),
+                    )
+                }
+            }
+            if (todayItems.size > 4) {
+                Text(
+                    text = "+${todayItems.size - 4} more in Dayflow",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.extendedColors.textMuted,
+                    modifier = Modifier.padding(start = Spacing.sm, top = Spacing.xs),
+                )
+            }
+        }
+        Spacer(Modifier.height(Spacing.md))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(accent.asAccentContainer())
+                    .clickable(onClick = onAddToday)
+                    .padding(horizontal = Spacing.md, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = "Add today",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                    maxLines = 1,
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(tomorrowAccent.asAccentContainer())
+                    .clickable(onClick = onPlanTomorrow)
+                    .padding(horizontal = Spacing.md, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.EventNote, contentDescription = null, tint = tomorrowAccent, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = if (tomorrowCount > 0) "Tomorrow ($tomorrowCount)" else "Plan tomorrow",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tomorrowAccent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TodayActivitiesCard(
+    today: LocalDate,
+    enabledActivities: List<ActivityDefinition>,
+    allActivitiesById: Map<String, ActivityDefinition>,
+    todayLogs: List<DayflowActivityLogEntity>,
+    allLogs: List<DayflowActivityLogEntity>,
+    zone: ZoneId,
+    accent: Color,
+    onOpen: () -> Unit,
+    onQuickAddWater: (Double, String) -> Unit,
+    onLogActivity: (ActivityDefinition) -> Unit,
+    onEditLog: (DayflowActivityLogEntity) -> Unit,
+) {
+    val accents = MaterialTheme.extendedColors.accents
+    val water = remember(enabledActivities) { enabledActivities.firstOrNull { it.id == ActivityCatalog.ID_WATER } }
+    val period = remember(enabledActivities) { enabledActivities.firstOrNull { it.id == ActivityCatalog.ID_PERIOD } }
+    val quickChips = remember(enabledActivities) {
+        val preferred = enabledActivities.filter { it.id != ActivityCatalog.ID_WATER }
+        val pinned = preferred.filter { it.pinned }
+        if (pinned.isNotEmpty()) pinned else preferred.take(6)
+    }
+    val periodicSnapshots = remember(enabledActivities, allLogs, today) {
+        enabledActivities
+            .filter { it.isPeriodic }
+            .mapNotNull { act ->
+                val latest = ActivityInsights.latestLog(allLogs, act.id) ?: return@mapNotNull null
+                val date = runCatching { LocalDate.parse(latest.date) }.getOrNull() ?: return@mapNotNull null
+                Triple(act, latest, date)
+            }
+            .sortedByDescending { it.third }
+            .take(3)
+    }
+
+    AppCard {
+        CardHeader(
+            Icons.Rounded.AutoGraph,
+            accent,
+            "Activities",
+            when {
+                enabledActivities.isEmpty() -> "Enable trackers in Dayflow"
+                todayLogs.isEmpty() -> "${enabledActivities.size} active trackers"
+                else -> "${todayLogs.size} logged today"
+            },
+            onOpen,
+        )
+
+        if (enabledActivities.isEmpty()) {
+            Spacer(Modifier.height(Spacing.md))
+            EmptyHint("Turn on trackers you care about in Dayflow.", "Manage trackers", accent, onOpen)
+            return@AppCard
+        }
+
+        // Hydration quick bar (only when Water Intake is enabled)
+        if (water != null) {
+            val cyan = accents.cyan
+            val todayWater = ActivityInsights.dailySum(allLogs, water.id, today)
+            val goal = water.dailyGoal ?: 2500.0
+            val progress = (todayWater / goal).toFloat().coerceIn(0f, 1f)
+            Spacer(Modifier.height(Spacing.md))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(MaterialTheme.extendedColors.inputField.copy(alpha = 0.7f))
+                    .clickable { onLogActivity(water) }
+                    .padding(Spacing.md),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.WaterDrop, contentDescription = null, tint = cyan, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(Spacing.xs))
+                    Text(
+                        text = "Water",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.width(Spacing.sm))
+                    Text(
+                        text = "${ActivityInsights.formatNumber(todayWater)} / ${ActivityInsights.formatNumber(goal)} ${water.unit}",
+                        style = MaterialTheme.typography.bodySmall.tabularNums,
+                        color = MaterialTheme.extendedColors.textMuted,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(cyan.asAccentContainer())
+                            .clickable { onQuickAddWater(water.stepAmount, water.unit) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "+${ActivityInsights.formatNumber(water.stepAmount)} ${water.unit}",
+                            style = MaterialTheme.typography.labelSmall.tabularNums,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cyan,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                DayflowProgressBar(progress = progress, color = cyan, height = 5.dp)
+            }
+        }
+
+        // Cycle status strip (only when Period & Cycle is enabled)
+        if (period != null) {
+            val pink = accents.pink
+            val periodLogs = remember(allLogs) { allLogs.filter { it.activityId == ActivityCatalog.ID_PERIOD } }
+            val summary = remember(periodLogs, today) { ActivityInsights.computeCycleSummary(periodLogs, today) }
+            Spacer(Modifier.height(Spacing.sm))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(pink.asAccentContainer())
+                    .clickable { onLogActivity(period) }
+                    .padding(horizontal = Spacing.md, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.MonitorHeart, contentDescription = null, tint = pink, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(Spacing.sm))
+                Text(
+                    text = when {
+                        summary == null -> "Period & Cycle · Log last period date"
+                        summary.isOnPeriod && summary.periodDay != null -> "Period day ${summary.periodDay} · Avg ${summary.averageCycleLength}d"
+                        summary.daysUntilNext == 0 -> "Cycle day ${summary.cycleDay} · Period est. today"
+                        summary.daysUntilNext > 0 -> "Cycle day ${summary.cycleDay} · Next est. in ${summary.daysUntilNext}d"
+                        else -> "Cycle day ${summary.cycleDay}"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = pink,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "Log",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = pink,
+                )
+            }
+        }
+
+        // Quick-log pills for enabled trackers
+        if (quickChips.isNotEmpty()) {
+            Spacer(Modifier.height(Spacing.md))
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+            ) {
+                quickChips.forEach { act ->
+                    val actAccent = dayflowAccentColor(act.colorKey)
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(MaterialTheme.extendedColors.inputField)
+                            .clickable { onLogActivity(act) }
+                            .padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        AccentIconTile(
+                            icon = activityIconFor(act.iconKey),
+                            accent = actAccent,
+                            size = 24.dp,
+                            iconSize = 14.dp,
+                        )
+                        Text(
+                            text = act.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Today's logged entries OR recent periodic "last done" highlights
+        if (todayLogs.isNotEmpty()) {
+            Spacer(Modifier.height(Spacing.md))
+            HorizontalDivider(color = MaterialTheme.extendedColors.divider)
+            val timeFmt = remember { java.time.format.DateTimeFormatter.ofPattern(TimeFormat.pattern()) }
+            todayLogs.take(4).forEachIndexed { idx, log ->
+                val act = allActivitiesById[log.activityId]
+                val actAccent = act?.let { dayflowAccentColor(it.colorKey) } ?: accent
+                val summary = if (act != null) {
+                    ActivityInsights.formatLogSummary(act, log, Money::format)
+                } else {
+                    log.note.ifBlank { "Logged" }
+                }
+                val timeStr = Instant.ofEpochMilli(log.loggedAtMillis).atZone(zone).format(timeFmt)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onEditLog(log) }
+                        .padding(vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AccentIconTile(
+                        icon = activityIconFor(act?.iconKey ?: "star"),
+                        accent = actAccent,
+                        size = 30.dp,
+                        iconSize = 16.dp,
+                    )
+                    Spacer(Modifier.width(Spacing.md))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = act?.name ?: log.activityId,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.extendedColors.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = timeStr,
+                        style = MaterialTheme.typography.labelSmall.tabularNums,
+                        color = MaterialTheme.extendedColors.textMuted,
+                    )
+                }
+                if (idx < todayLogs.take(4).lastIndex) {
+                    HorizontalDivider(
+                        color = MaterialTheme.extendedColors.divider,
+                        modifier = Modifier.padding(start = 42.dp),
+                    )
+                }
+            }
+            if (todayLogs.size > 4) {
+                Text(
+                    text = "+${todayLogs.size - 4} more in Dayflow",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.extendedColors.textMuted,
+                    modifier = Modifier.padding(top = Spacing.xs),
+                )
+            }
+        } else if (periodicSnapshots.isNotEmpty()) {
+            Spacer(Modifier.height(Spacing.md))
+            HorizontalDivider(color = MaterialTheme.extendedColors.divider)
+            Spacer(Modifier.height(Spacing.sm))
+            Text(
+                text = "Last recorded",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.extendedColors.textMuted,
+            )
+            periodicSnapshots.forEach { (act, _, date) ->
+                val actAccent = dayflowAccentColor(act.colorKey)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onLogActivity(act) }
+                        .padding(top = Spacing.sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AccentIconTile(
+                        icon = activityIconFor(act.iconKey),
+                        accent = actAccent,
+                        size = 28.dp,
+                        iconSize = 15.dp,
+                    )
+                    Spacer(Modifier.width(Spacing.md))
+                    Text(
+                        text = act.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = ActivityInsights.formatRelativeDays(date, today),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.extendedColors.textMuted,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PomodoroCard(minutes: List<Long>, labels: List<String>, accent: Color, onOpen: () -> Unit) {
     val total = minutes.sum()
     val activeDays = minutes.count { it > 0 }
     AppCard {
-        CardHeader(Icons.Rounded.AutoAwesome, accent, "Pomodoro", "Dayflow work sessions, last 7 days", onOpen)
+        CardHeader(Icons.Rounded.Timer, accent, "Pomodoro", "Focus timer sessions, last 7 days", onOpen)
         Spacer(Modifier.height(Spacing.lg))
         Row(Modifier.fillMaxWidth()) {
             Metric(formatMinutes(minutes.last()), "Today", Modifier.weight(1f), accent)
@@ -811,12 +1434,29 @@ private fun Metric(value: String, label: String, modifier: Modifier = Modifier, 
 }
 
 @Composable
-private fun MoodCard(week: List<LocalDate>, labels: List<String>, moods: Map<String, String>, accent: Color, onOpen: () -> Unit) {
+private fun MoodCard(
+    week: List<LocalDate>,
+    labels: List<String>,
+    moods: Map<String, String>,
+    todayDay: DayflowDayEntity?,
+    accent: Color,
+    onOpen: () -> Unit,
+) {
     val todayMood = moods[week.last().toString()]
+    val moodLabel = moodOptionFor(todayMood)?.label
+    val hasJournal = todayDay != null && (todayDay.journalTitle.isNotBlank() || todayDay.journal.isNotBlank())
+    val indigo = MaterialTheme.extendedColors.accents.indigo
+
     AppCard {
         CardHeader(
-            Icons.Rounded.AutoAwesome, accent, "Mood",
-            if (todayMood == null) "How are you feeling today?" else "Logged today",
+            Icons.Rounded.AutoAwesome,
+            accent,
+            "Mood & Journal",
+            when {
+                moodLabel != null -> "Feeling $moodLabel today"
+                todayMood != null -> "Logged today"
+                else -> "How are you feeling today?"
+            },
             onOpen,
         )
         Spacer(Modifier.height(Spacing.md))
@@ -846,6 +1486,57 @@ private fun MoodCard(week: List<LocalDate>, labels: List<String>, moods: Map<Str
                     )
                 }
             }
+        }
+        Spacer(Modifier.height(Spacing.md))
+        HorizontalDivider(color = MaterialTheme.extendedColors.divider)
+        Spacer(Modifier.height(Spacing.sm))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(MaterialTheme.shapes.medium)
+                .clickable(onClick = onOpen)
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Rounded.EditNote,
+                contentDescription = null,
+                tint = indigo,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(Spacing.sm))
+            Column(Modifier.weight(1f)) {
+                if (hasJournal) {
+                    val day = todayDay!!
+                    Text(
+                        text = day.journalTitle.ifBlank { "Today's journal" },
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (day.journal.isNotBlank()) {
+                        Text(
+                            text = day.journal,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.extendedColors.textMuted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Write today's journal entry",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.extendedColors.textMuted,
+                    )
+                }
+            }
+            Icon(
+                Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.extendedColors.textMuted,
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }
@@ -941,12 +1632,13 @@ private fun greetingFor(time: LocalTime): String = when (time.hour) {
     else -> "Good night"
 }
 
-private fun daySummary(habitsLeft: Int, remindersLeft: Int): String {
+private fun daySummary(planLeft: Int, habitsLeft: Int, remindersLeft: Int): String {
     val parts = buildList {
+        if (planLeft > 0) add("$planLeft task${if (planLeft == 1) "" else "s"}")
         if (habitsLeft > 0) add("$habitsLeft habit${if (habitsLeft == 1) "" else "s"}")
         if (remindersLeft > 0) add("$remindersLeft reminder${if (remindersLeft == 1) "" else "s"}")
     }
-    return if (parts.isEmpty()) "You're all clear for today." else "${parts.joinToString(" and ")} left today."
+    return if (parts.isEmpty()) "You're all clear for today." else "${parts.joinToString(", ")} left today."
 }
 
 private fun goalText(habit: Habit): String = when (habit.goalType) {

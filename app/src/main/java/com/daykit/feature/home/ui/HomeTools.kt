@@ -53,12 +53,12 @@ fun homeToolCatalog(accents: AccentColors): List<ToolSection> = listOf(
     ToolSection(
         "Productivity",
         listOf(
-            ToolTile(Routes.TOOL_FOCUS, "Focus", "Block distractions", Icons.Rounded.HourglassTop, { accents.red },
-                listOf("focus", "focus block", "block app", "distraction", "screen time")),
+            ToolTile(Routes.TOOL_FOCUS, "Focus", "Block distractions & timer", Icons.Rounded.HourglassTop, { accents.red },
+                listOf("focus", "focus block", "block app", "distraction", "screen time", "pomodoro", "timer")),
             ToolTile(Routes.TOOL_HABITS, "Habits", "Build daily routines", Icons.Rounded.TaskAlt, { accents.green },
                 listOf("habit", "habits")),
-            ToolTile(Routes.TOOL_DAYFLOW, "Dayflow", "Pomodoro, journal & mood", Icons.Rounded.AutoAwesome, { accents.indigo },
-                listOf("dayflow", "pomodoro", "journal", "mood", "timer")),
+            ToolTile(Routes.TOOL_DAYFLOW, "Dayflow", "Plan, activities & journal", Icons.Rounded.AutoAwesome, { accents.indigo },
+                listOf("dayflow", "plan", "tomorrow", "activity", "tracker", "journal", "mood", "water", "sleep", "weight", "period", "haircut", "vehicle", "maintenance")),
             ToolTile(Routes.TOOL_EXPENSES, "Expenses", "Track monthly spending", Icons.Rounded.AccountBalanceWallet, { accents.pink },
                 listOf("expenses", "budget", "money")),
         ),
