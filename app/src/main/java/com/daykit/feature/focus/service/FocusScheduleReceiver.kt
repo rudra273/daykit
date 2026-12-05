@@ -28,6 +28,13 @@ class FocusScheduleReceiver : BroadcastReceiver() {
 
         val container = (context.applicationContext as DayKitApplication).container
 
+        val scheduleId = intent.getStringExtra(EXTRA_SCHEDULE_ID).orEmpty()
+        val startMillis = intent.getLongExtra(EXTRA_START_MILLIS, 0L)
+        val priorLabel = container.focusScheduleCache.getArmed()
+            .firstOrNull { it.scheduleId == scheduleId }
+            ?.label
+            .orEmpty()
+
         // The projection read/write touches SharedPreferences and Room, so hold
         // the broadcast open rather than racing receiver teardown.
         val pendingResult = goAsync()
@@ -37,6 +44,16 @@ class FocusScheduleReceiver : BroadcastReceiver() {
                     AppLockPermissionChecker.hasUsageAccess(context)
                 ) {
                     AppMonitorService.start(context)
+                }
+
+                if (scheduleId.isNotBlank()) {
+                    FocusNotifier.notifyRoutineState(
+                        context = context,
+                        scheduleId = scheduleId,
+                        label = priorLabel,
+                        started = action == ACTION_START,
+                        startMillis = startMillis,
+                    )
                 }
 
                 // Re-projecting keeps a live window intact and arms the next

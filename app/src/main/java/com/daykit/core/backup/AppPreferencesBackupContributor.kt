@@ -43,6 +43,9 @@ class AppPreferencesBackupContributor(
         .put("customNavTab", AppPreferences.customNavTab.name)
         .put("snoozeMinutes", AppPreferences.snoozeMinutes)
         .put("reminderFullScreen", AppPreferences.reminderFullScreen)
+        .put("notifyFocusSession", AppPreferences.notifyFocusSession)
+        .put("notifyFocusLimits", AppPreferences.notifyFocusLimits)
+        .put("notifyBackupStatus", AppPreferences.notifyBackupStatus)
         .put("homeHiddenTools", JSONArray(AppPreferences.homeHiddenTools.toList()))
         .put("homeToolOrder", JSONArray(AppPreferences.homeToolOrder))
         .put("homeCardSize", AppPreferences.homeCardSize.name)
@@ -70,6 +73,9 @@ class AppPreferencesBackupContributor(
         enumOrNull<CustomNavTab>(payload.optString("customNavTab"))?.let { AppPreferences.customNavTab = it }
         if (payload.has("snoozeMinutes")) AppPreferences.snoozeMinutes = payload.getInt("snoozeMinutes")
         if (payload.has("reminderFullScreen")) AppPreferences.reminderFullScreen = payload.getBoolean("reminderFullScreen")
+        if (payload.has("notifyFocusSession")) AppPreferences.notifyFocusSession = payload.getBoolean("notifyFocusSession")
+        if (payload.has("notifyFocusLimits")) AppPreferences.notifyFocusLimits = payload.getBoolean("notifyFocusLimits")
+        if (payload.has("notifyBackupStatus")) AppPreferences.notifyBackupStatus = payload.getBoolean("notifyBackupStatus")
         enumOrNull<CardStyle>(payload.optString("cardStyle"))?.let { CardStyleStore.set(context, it) }
         enumOrNull<PageBackgroundKind>(payload.optString("pageBackground"))
             ?.takeUnless { it == PageBackgroundKind.Custom }

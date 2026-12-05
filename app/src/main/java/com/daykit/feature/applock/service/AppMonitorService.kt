@@ -33,8 +33,15 @@ import com.daykit.feature.applock.domain.SamsungSecureFolderSupport
 import com.daykit.feature.applock.domain.SettingsPackageResolver
 import com.daykit.feature.applock.ui.LockActivity
 import com.daykit.feature.focus.data.FocusAppLimitCache
+import com.daykit.feature.focus.data.FocusEssentialPackages
+import com.daykit.feature.focus.data.FocusModeSnapshot
+import com.daykit.feature.focus.data.FocusModeStore
 import com.daykit.feature.focus.data.FocusScheduleCache
 import com.daykit.feature.focus.data.FocusUsageTracker
+import com.daykit.feature.focus.service.FocusNotifier
+import com.daykit.feature.focus.ui.FocusModeActivity
+import com.daykit.feature.widget.updateDayflowWidgets
+import java.time.LocalDate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -57,6 +64,12 @@ class AppMonitorService : Service() {
     // LockedPackageCache. Never swap this for the repository.
     private lateinit var focusScheduleCache: FocusScheduleCache
     private lateinit var focusAppLimitCache: FocusAppLimitCache
+    private lateinit var focusModeStore: FocusModeStore
+    private var essentialFocusPackages: Set<String> = emptySet()
+    private var launcherPackages: Set<String> = emptySet()
+    private var lastMinimalRedirectPackage: String? = null
+    private var lastMinimalRedirectAtMillis = 0L
+    private val notifiedDailyLimits = mutableSetOf<String>()
     private lateinit var settingsPackage: String
     private var lockedPackages = emptySet<String>()
     // Package -> epoch-millis at which its strict timed lock ("focus block")
@@ -112,6 +125,9 @@ class AppMonitorService : Service() {
         detector = ForegroundAppDetector(this)
         focusScheduleCache = container.focusScheduleCache
         focusAppLimitCache = container.focusAppLimitCache
+        focusModeStore = container.focusModeStore
+        essentialFocusPackages = FocusEssentialPackages.resolveEssentialPackages(this)
+        launcherPackages = FocusEssentialPackages.resolveLauncherPackages(this)
         settingsPackage = SettingsPackageResolver.resolve(this)
         overlayController = LockOverlayController(
             context = this,
@@ -343,6 +359,20 @@ class AppMonitorService : Service() {
 
                 val limitExceeded = isDailyLimitExceeded(foregroundPackage, now)
                 val limitUntil = if (limitExceeded) {
+                    val dayKey = LocalDate.now().toString()
+                    val notifyKey = "$dayKey:$foregroundPackage"
+                    if (notifiedDailyLimits.add(notifyKey)) {
+                        val limitMin = enabledAppLimits[foregroundPackage] ?: 0
+                        if (limitMin > 0) {
+                            FocusNotifier.notifyDailyLimitReached(
+                                context = this@AppMonitorService,
+                                packageName = foregroundPackage,
+                                appLabel = resolveLabel(foregroundPackage),
+                                limitMinutes = limitMin,
+                                dayKey = dayKey,
+                            )
+                        }
+                    }
                     FocusUsageTracker.getEndOfDayMillis(now)
                 } else null
 
@@ -354,6 +384,13 @@ class AppMonitorService : Service() {
                 ).maxOrNull()
                 val focusBlocked = focusBlockUntil != null
                 val isDailyLimitBlock = focusBlockUntil != null && focusBlockUntil == limitUntil
+
+                // Check Minimal Focus Mode expiry & allowlist enforcement.
+                val minimalSnapshot = focusModeStore.snapshot()
+                if (minimalSnapshot.isExpired(now)) {
+                    handleMinimalFocusExpired(minimalSnapshot)
+                }
+                val minimalEnforcing = minimalSnapshot.isEnforcing(now)
 
                 // When a focus block expires, its countdown LockActivity finishes
                 // itself. Clear the activity dedup so that if the app is ALSO
@@ -388,8 +425,21 @@ class AppMonitorService : Service() {
                             )
                     )
 
+                val shouldMinimalRedirect = !shouldLock && notBypassed &&
+                    FocusEssentialPackages.shouldRedirectToMinimalScreen(
+                        foregroundPackage = foregroundPackage,
+                        daykitPackage = packageName,
+                        allowedPackages = minimalSnapshot.allowedPackages,
+                        essentialPackages = essentialFocusPackages,
+                        launcherPackages = launcherPackages,
+                        isFocusModeEnforcing = minimalEnforcing,
+                    )
+
                 if (shouldLock) {
                     launchLockScreen(foregroundPackage, focusBlockUntil, isDailyLimit = isDailyLimitBlock)
+                } else if (shouldMinimalRedirect) {
+                    mainHandler.post { overlayController.dismiss() }
+                    launchMinimalFocusRedirect(foregroundPackage, now)
                 } else if (foregroundPackage !in lockedPackages && !focusBlocked) {
                     mainHandler.post { overlayController.dismiss() }
                 }
@@ -397,7 +447,7 @@ class AppMonitorService : Service() {
                 // Stay on the fast cadence during the post-switch burst, and while
                 // a lock is still pending so the challenge lands promptly; otherwise
                 // idle-poll to save battery.
-                val fastPoll = shouldLock || System.currentTimeMillis() < fastPollUntilMillis
+                val fastPoll = shouldLock || shouldMinimalRedirect || System.currentTimeMillis() < fastPollUntilMillis
                 delay(if (fastPoll) FAST_POLL_INTERVAL_MILLIS else IDLE_POLL_INTERVAL_MILLIS)
             }
         }
@@ -448,6 +498,45 @@ class AppMonitorService : Service() {
         startActivity(intent)
     }
 
+    private fun launchMinimalFocusRedirect(blockedPackage: String, nowMillis: Long) {
+        if (lastMinimalRedirectPackage == blockedPackage &&
+            nowMillis - lastMinimalRedirectAtMillis < MINIMAL_REDIRECT_COOLDOWN_MILLIS
+        ) {
+            return
+        }
+        lastMinimalRedirectPackage = blockedPackage
+        lastMinimalRedirectAtMillis = nowMillis
+        val label = resolveLabel(blockedPackage)
+        mainHandler.post {
+            val intent = FocusModeActivity.intent(this, blockedAppLabel = label)
+                .addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT,
+                )
+            runCatching { startActivity(intent) }
+        }
+    }
+
+    private fun handleMinimalFocusExpired(expired: FocusModeSnapshot) {
+        focusModeStore.stop()
+        val minutes = (expired.durationMillis / 60_000L).coerceAtLeast(1L)
+        FocusNotifier.notifySessionCompleted(
+            context = this,
+            sessionId = expired.sessionId,
+            minutes = minutes,
+            minimalMode = true,
+            label = expired.label,
+        )
+        scope.launch {
+            runCatching {
+                val container = (application as DayKitApplication).container
+                container.dayflowRepository.completeSessionById(expired.sessionId, expired.endAtMillis)
+                updateDayflowWidgets(this@AppMonitorService)
+            }
+        }
+    }
+
     private fun resolveLabel(packageName: String): String {
         return runCatching {
             val info = packageManager.getApplicationInfo(packageName, 0)
@@ -472,16 +561,22 @@ class AppMonitorService : Service() {
                     delay(60_000L - now % 60_000L)
                 }
             }
-            combine(reminders, clock) { items, now -> nextReminderToday(items, now) }
+            combine(reminders, clock, container.focusModeStore.state) { items, now, minimal ->
+                Triple(nextReminderToday(items, now), minimal, now)
+            }
                 .distinctUntilChanged()
-                .collect { next ->
+                .collect { (next, minimal, now) ->
                     getSystemService(NotificationManager::class.java)
-                        .notify(NOTIFICATION_ID, buildNotification(next))
+                        .notify(NOTIFICATION_ID, buildNotification(next, minimal, now))
                 }
         }
     }
 
-    private fun buildNotification(nextReminder: TodayReminderPreview? = null): Notification {
+    private fun buildNotification(
+        nextReminder: TodayReminderPreview? = null,
+        minimalFocus: FocusModeSnapshot? = null,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): Notification {
         val channel = NotificationChannel(
             NOTIFICATION_CHANNEL_ID,
             "App Lock protection",
@@ -501,9 +596,22 @@ class AppMonitorService : Service() {
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val activeMinimal = minimalFocus?.takeIf { it.isRunning(nowMillis) }
+        val contentIntent = if (activeMinimal != null) {
+            PendingIntent.getActivity(
+                this,
+                99,
+                FocusModeActivity.intent(this).addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                ),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+        } else {
+            actionIntent(if (nextReminder == null) QuickAction.AddReminder else QuickAction.Reminders)
+        }
         val builder = Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_reminder)
-            .setContentIntent(actionIntent(if (nextReminder == null) QuickAction.AddReminder else QuickAction.Reminders))
+            .setContentIntent(contentIntent)
             .addAction(
                 Notification.Action.Builder(
                     android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_reminder),
@@ -514,10 +622,26 @@ class AppMonitorService : Service() {
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-        nextReminder?.let {
-            val due = Instant.ofEpochMilli(it.dueAtMillis).atZone(ZoneId.systemDefault())
-            builder.setContentTitle(it.title)
-                .setContentText(TimeFormat.format(due.hour, due.minute))
+        if (activeMinimal != null) {
+            val title = activeMinimal.label.ifBlank { "Minimal Focus active" }
+            val detail = when {
+                activeMinimal.isQuickPeeking(nowMillis) -> {
+                    val mins = ((activeMinimal.quickPeekRemainingMillis(nowMillis) + 59_999L) / 60_000L).coerceAtLeast(1L)
+                    "Quick Peek · ${mins}m left — Tap to return"
+                }
+                activeMinimal.isOpenEnded -> "Open session — Tap to open Minimal Screen"
+                else -> {
+                    val mins = ((activeMinimal.remainingMillis(nowMillis) + 59_999L) / 60_000L).coerceAtLeast(1L)
+                    "${mins}m left — Tap to open Minimal Screen"
+                }
+            }
+            builder.setContentTitle(title).setContentText(detail)
+        } else {
+            nextReminder?.let {
+                val due = Instant.ofEpochMilli(it.dueAtMillis).atZone(ZoneId.systemDefault())
+                builder.setContentTitle(it.title)
+                    .setContentText(TimeFormat.format(due.hour, due.minute))
+            }
         }
         return builder.build()
     }
@@ -532,6 +656,7 @@ class AppMonitorService : Service() {
         private const val FAST_POLL_DURATION_MILLIS = 2_000L
         private const val SCREEN_OFF_POLL_INTERVAL_MILLIS = 1_500L
         private const val USAGE_QUERY_INTERVAL_MILLIS = 30_000L
+        private const val MINIMAL_REDIRECT_COOLDOWN_MILLIS = 1_200L
         private const val NOTIFICATION_CHANNEL_ID = "app_lock_monitor"
         private const val NOTIFICATION_ID = 1001
 

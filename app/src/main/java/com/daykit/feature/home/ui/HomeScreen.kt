@@ -86,6 +86,7 @@ import com.daykit.core.designsystem.components.SearchAppTopBar
 import com.daykit.core.designsystem.components.AppTopBarCompactHeight
 import com.daykit.core.designsystem.components.SectionHeader
 import com.daykit.core.designsystem.extendedColors
+import com.daykit.feature.notifications.ui.NotificationBellButton
 import com.daykit.navigation.Routes
 import kotlin.math.roundToInt
 
@@ -270,6 +271,10 @@ fun HomeScreen(
                     }
                 },
                 actions = {
+                    NotificationBellButton(
+                        container = container,
+                        onClick = { onOpenTool(Routes.TOOL_NOTIFICATIONS) },
+                    )
                     Box {
                         IconButton(onClick = { menuExpanded = true }) {
                             Icon(

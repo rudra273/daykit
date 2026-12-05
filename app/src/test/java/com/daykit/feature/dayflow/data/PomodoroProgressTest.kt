@@ -37,4 +37,44 @@ class PomodoroProgressTest {
             today, now, ZoneOffset.UTC,
         ))
     }
+
+    @Test fun customDurationAndOpenEndedSessionsTrackElapsedMinutesAccurately() {
+        val custom45Done = PomodoroSessionEntity(
+            id = "custom45",
+            kind = "work",
+            startedAtMillis = start,
+            endAtMillis = start + 45 * 60_000L,
+            remainingMillis = 0L,
+            state = "completed",
+            finishedAtMillis = start + 45 * 60_000L,
+            durationMillis = 45 * 60_000L,
+            minimalMode = true,
+            label = "Deep Work",
+        )
+        val openRunning = PomodoroSessionEntity(
+            id = "openRun",
+            kind = "work",
+            startedAtMillis = start,
+            endAtMillis = now - 12 * 60_000L,
+            remainingMillis = 0L,
+            state = "running",
+            durationMillis = 0L,
+            minimalMode = true,
+        )
+        val openCompleted = PomodoroSessionEntity(
+            id = "openDone",
+            kind = "work",
+            startedAtMillis = start,
+            endAtMillis = start,
+            remainingMillis = 18 * 60_000L,
+            state = "completed",
+            finishedAtMillis = start + 18 * 60_000L,
+            durationMillis = 0L,
+        )
+
+        assertEquals(
+            45L + 12L + 18L,
+            focusedMinutesOn(listOf(custom45Done, openRunning, openCompleted), today, now, ZoneOffset.UTC),
+        )
+    }
 }

@@ -4,7 +4,33 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
-private const val WORK_MILLIS = 25 * 60_000L
+/**
+ * Elapsed active milliseconds for a single Pomodoro or Minimal Focus session.
+ * Handles legacy 25m/5m rows, custom-duration timers, and open-ended sessions
+ * (`durationMillis == 0L`, where `endAtMillis` acts as the live resume anchor
+ * and `remainingMillis` stores accumulated elapsed time when paused/finished).
+ */
+fun sessionElapsedMillis(
+    session: PomodoroSessionEntity,
+    nowMillis: Long,
+): Long {
+    if (session.durationMillis <= 0L) {
+        return when (session.state) {
+            "running" -> {
+                val anchor = if (session.endAtMillis > 0L) session.endAtMillis else session.startedAtMillis
+                (nowMillis - anchor).coerceAtLeast(0L)
+            }
+            else -> session.remainingMillis.coerceAtLeast(0L)
+        }
+    }
+    val total = session.durationMillis
+    val remaining = when (session.state) {
+        "completed" -> 0L
+        "running" -> (session.endAtMillis - nowMillis).coerceAtLeast(0L)
+        else -> session.remainingMillis
+    }
+    return (total - remaining).coerceIn(0L, total)
+}
 
 /** Focus time spent on work sessions started on [date], including an active session. */
 fun focusedMinutesOn(
@@ -15,11 +41,5 @@ fun focusedMinutesOn(
 ): Long = sessions.asSequence()
     .filter { it.kind == "work" }
     .filter { Instant.ofEpochMilli(it.startedAtMillis).atZone(zone).toLocalDate() == date }
-    .sumOf { session ->
-        val remaining = when (session.state) {
-            "completed" -> 0L
-            "running" -> (session.endAtMillis - nowMillis).coerceAtLeast(0)
-            else -> session.remainingMillis
-        }
-        (WORK_MILLIS - remaining).coerceIn(0L, WORK_MILLIS)
-    } / 60_000L
+    .sumOf { session -> sessionElapsedMillis(session, nowMillis) } / 60_000L
+

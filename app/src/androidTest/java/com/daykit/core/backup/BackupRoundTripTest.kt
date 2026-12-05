@@ -307,6 +307,46 @@ class BackupRoundTripTest {
                         .put("remainingMillis", 0L)
                         .put("state", "finished")
                         .put("finishedAtMillis", T1 + 25 * 60_000L),
+                ))
+                .put("planItems", JSONArray().put(
+                    JSONObject()
+                        .put("id", "11a7b8c9-d0e1-4f2a-8b3c-4d5e6f7a8b11")
+                        .put("date", "2026-10-01")
+                        .put("title", "Service bike")
+                        .put("note", "Synthetic oil")
+                        .put("priority", 1)
+                        .put("completed", false)
+                        .put("sortOrder", 0)
+                        .put("createdAtMillis", T1)
+                        .put("completedAtMillis", JSONObject.NULL),
+                ))
+                .put("activities", JSONArray().put(
+                    JSONObject()
+                        .put("id", "custom_guitar")
+                        .put("name", "Guitar")
+                        .put("category", "custom")
+                        .put("inputType", "duration")
+                        .put("iconKey", "music")
+                        .put("colorKey", "purple")
+                        .put("unit", "min")
+                        .put("stepAmount", 15.0)
+                        .put("dailyGoal", 30.0)
+                        .put("pinned", true)
+                        .put("archived", false)
+                        .put("createdAtMillis", T1),
+                ))
+                .put("activityLogs", JSONArray().put(
+                    JSONObject()
+                        .put("id", "22a7b8c9-d0e1-4f2a-8b3c-4d5e6f7a8b22")
+                        .put("activityId", "blood_pressure")
+                        .put("date", "2026-09-30")
+                        .put("loggedAtMillis", T2)
+                        .put("value", 118.0)
+                        .put("secondaryValue", 76.0)
+                        .put("unit", "mmHg")
+                        .put("tag", "Resting")
+                        .put("costMinor", JSONObject.NULL)
+                        .put("note", "Feeling calm"),
                 )),
             BackupToolKeys.REMINDERS to JSONObject().put("reminders", JSONArray().put(
                 JSONObject()

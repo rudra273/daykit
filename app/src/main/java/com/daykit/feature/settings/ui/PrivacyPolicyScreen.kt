@@ -90,11 +90,11 @@ fun PrivacyPolicyScreen(
             PolicySection(
                 title = "Usage Access, Overlay, Notifications, And Alarms",
                 body = listOf(
-                    "Usage Access is used only on the device, for three features: App Lock (to detect which app is currently open so a lock challenge can be shown for locked apps), Focus (to measure today's time in apps the user put under a daily limit, and to suggest limits from recent usage), and Device Manager (to show the user their most-used and least recently used apps, based on the usage history Android keeps, up to about 90 days).",
-                    "App usage information is never uploaded, shared, or included in backups. Focus stores only the limits and schedules the user sets.",
+                    "Usage Access is used only on the device, for three features: App Lock (to detect which app is currently open so a lock challenge can be shown for locked apps), Focus (to measure today's time in apps the user put under a daily limit, suggest limits from recent usage, and return non-allowed apps to the Minimal Focus screen during an active Minimal Focus session), and Device Manager (to show the user their most-used and least recently used apps, based on the usage history Android keeps, up to about 90 days).",
+                    "App usage information is never uploaded, shared, or included in backups. Focus stores only the allowed-app list, limits, and schedules the user sets.",
                     "Overlay permission is used to display a lock challenge over selected locked apps and, for Event Light, a colored border on screen during video calls.",
                     "App Lock is a deterrent, not a guarantee. Because Android limits what one app can do to another, a determined person with physical access may bypass App Lock (for example via the recent-apps screen, safe mode, by revoking DayKit's permissions, or during the brief moment an app opens). App Lock does not encrypt the locked apps' own data. For strongest protection, also use your device's screen lock and, where available, per-app protections such as Secure Folder.",
-                    "Notification permission is used for reminders, habits, and app alerts when the user enables those features.",
+                    "Notification permission is used for reminders, habits, Focus alerts, and app notifications when the user enables those features. DayKit keeps a local 30-day log of its own alerts in the encrypted database so you can review them in the in-app Notification Center; Key Store expiry alerts never record card or document names.",
                     "Exact alarms and full-screen notifications are used only to fire reminders and Focus schedules at the time the user chose. Full-screen reminder alerts can be turned off in DayKit's notification settings.",
                 ),
             )

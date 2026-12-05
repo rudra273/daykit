@@ -17,6 +17,11 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
+    <!-- ML Kit Document Scanner merges a portrait-locked delegate activity; keep portrait optional for tablets/foldables/desktop/XR -->
+    <uses-feature
+        android:name="android.hardware.screen.portrait"
+        android:required="false" />
+
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -24,6 +29,9 @@
         </intent>
         <intent>
             <action android:name="android.settings.SETTINGS" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.DIAL" />
         </intent>
     </queries>
 
@@ -46,6 +54,12 @@
             android:launchMode="singleTop"
             android:showWhenLocked="true"
             android:taskAffinity=""
+            android:theme="@style/Theme.DayKit.Lock" />
+
+        <activity
+            android:name=".feature.focus.ui.FocusModeActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
             android:theme="@style/Theme.DayKit.Lock" />
 
         <activity

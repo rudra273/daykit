@@ -19,6 +19,9 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.daykit.MainActivity
 import com.daykit.R
+import com.daykit.feature.notifications.data.DayKitNotificationCenter
+import com.daykit.feature.notifications.data.NotificationSource
+import com.daykit.navigation.Routes
 import com.daykit.feature.keystore.data.KeyExpiry
 import com.daykit.feature.keystore.data.KeyStoreEntry
 import java.time.LocalDate
@@ -137,6 +140,15 @@ class KeyExpiryWorker(
                     "It's valid until $date. Open Key Store for the details."
             }
         }
+        // Privacy invariant: generic copy only — never store card or document names.
+        DayKitNotificationCenter.recordAsync(
+            context = context,
+            source = NotificationSource.Security,
+            title = title,
+            body = text,
+            targetRoute = Routes.TOOL_KEYSTORE,
+            dedupeKey = "key_expiry:$entryId:$expiresOn",
+        )
         val openApp = PendingIntent.getActivity(
             context,
             KeyExpiryReminders.notificationId(entryId),

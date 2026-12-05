@@ -46,11 +46,13 @@ import com.daykit.feature.eventlight.ui.EventLightScreen
 import com.daykit.feature.expense.ui.ExpenseScreen
 import com.daykit.feature.filelocker.ui.FileLockerScreen
 import com.daykit.feature.focus.ui.FocusScreen
+import com.daykit.feature.focus.ui.FocusTab
 import com.daykit.feature.habit.ui.HabitScreen
 import com.daykit.feature.home.ui.HomeScreen
 import com.daykit.feature.imagetool.ui.ImageToolScreen
 import com.daykit.feature.keystore.ui.KeyStoreScreen
 import com.daykit.feature.notes.ui.SecureNotesScreen
+import com.daykit.feature.notifications.ui.NotificationsScreen
 import com.daykit.feature.reminder.ui.ReminderScreen
 import com.daykit.feature.scanner.ui.DocumentScannerScreen
 import com.daykit.feature.settings.ui.AboutAppScreen
@@ -213,6 +215,14 @@ fun DayKitNavHost(
                 onMonitorNeeded = onAppLockSelectionChanged,
             )
         }
+        opaqueComposable(Routes.TOOL_FOCUS_TIMER) {
+            FocusScreen(
+                container = container,
+                onBack = back,
+                onMonitorNeeded = onAppLockSelectionChanged,
+                initialTab = FocusTab.Timer,
+            )
+        }
         opaqueComposable(Routes.TOOL_HABITS) { HabitScreen(container = container, onBack = back) }
         opaqueComposable(Routes.TOOL_DAYFLOW) { DayflowScreen(container = container, onBack = back) }
         opaqueComposable(Routes.TOOL_REMINDERS) { ReminderScreen(container = container, onBack = back) }
@@ -237,12 +247,25 @@ fun DayKitNavHost(
             )
         }
         opaqueComposable(Routes.TOOL_CANVAS) { CanvasScreen(onBack = back) }
+        opaqueComposable(Routes.TOOL_NOTIFICATIONS) {
+            NotificationsScreen(
+                container = container,
+                onBack = back,
+                onNavigate = { route -> navController.navigate(route) },
+                onOpenSettings = { navController.navigate(Routes.SETTINGS_NOTIFICATIONS) },
+            )
+        }
 
         // ── Settings sub-screens ──
         opaqueComposable(Routes.SETTINGS_SECURITY) { SecuritySettingsScreen(container = container, onBack = back) }
         opaqueComposable(Routes.SETTINGS_GENERAL) { GeneralSettingsScreen(onBack = back) }
         opaqueComposable(Routes.SETTINGS_HOME_LAYOUT) { HomeLayoutSettingsScreen(onBack = back) }
-        opaqueComposable(Routes.SETTINGS_NOTIFICATIONS) { NotificationSettingsScreen(onBack = back) }
+        opaqueComposable(Routes.SETTINGS_NOTIFICATIONS) {
+            NotificationSettingsScreen(
+                onBack = back,
+                onOpenHistory = { navController.navigate(Routes.TOOL_NOTIFICATIONS) },
+            )
+        }
         opaqueComposable(Routes.SETTINGS_DATA) { DataStorageScreen(container = container, onBack = back) }
         opaqueComposable(Routes.SETTINGS_BACKUP) { BackupRestoreScreen(container = container, onBack = back) }
         opaqueComposable(Routes.SETTINGS_APPEARANCE) { AppearanceScreen(container = container, onBack = back) }

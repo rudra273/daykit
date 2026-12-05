@@ -15,6 +15,10 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.daykit.MainActivity
 import com.daykit.R
+import com.daykit.feature.notifications.data.DayKitNotificationCenter
+import com.daykit.feature.notifications.data.NotificationSource
+import com.daykit.navigation.Routes
+import java.time.LocalDate
 
 class HabitReminderWorker(
     appContext: Context,
@@ -53,10 +57,20 @@ class HabitReminderWorker(
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val title = "Time for $habitName"
+        val body = "Check in today and keep the chain alive."
+        DayKitNotificationCenter.recordAsync(
+            context = applicationContext,
+            source = NotificationSource.Habit,
+            title = title,
+            body = body,
+            targetRoute = Routes.TOOL_HABITS,
+            dedupeKey = "habit:$habitId:${LocalDate.now()}",
+        )
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Time for $habitName")
-            .setContentText("Check in today and keep the chain alive.")
+            .setContentTitle(title)
+            .setContentText(body)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)

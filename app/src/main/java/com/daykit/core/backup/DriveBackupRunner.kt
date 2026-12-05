@@ -7,8 +7,12 @@ import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
 import com.google.android.gms.tasks.Tasks
+import com.daykit.core.data.AppPreferences
 import com.daykit.core.data.SecureSettingRepository
 import com.daykit.core.security.SensitiveKeyManager
+import com.daykit.feature.notifications.data.DayKitNotificationCenter
+import com.daykit.feature.notifications.data.NotificationSource
+import com.daykit.navigation.Routes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -161,14 +165,35 @@ class DriveBackupRunner(
                     )
                     settings.delete(SecureSettingRepository.KEY_DRIVE_LAST_ERROR)
                 }
+                if (AppPreferences.notifyBackupStatus) {
+                    DayKitNotificationCenter.recordAsync(
+                        context = context,
+                        source = NotificationSource.Backup,
+                        title = "Google Drive backup complete",
+                        body = "Your encrypted DayKit backup uploaded safely.",
+                        targetRoute = Routes.SETTINGS_BACKUP,
+                        dedupeKey = "drive_backup_status",
+                    )
+                }
                 Outcome.Completed
             },
             onFailure = { error ->
                 Log.w(TAG, "Scheduled backup failed", error)
+                val message = userFacingError(error, fallback = "Automatic backup failed")
                 settings.putString(
                     SecureSettingRepository.KEY_DRIVE_LAST_ERROR,
-                    userFacingError(error, fallback = "Automatic backup failed"),
+                    message,
                 )
+                if (AppPreferences.notifyBackupStatus) {
+                    DayKitNotificationCenter.recordAsync(
+                        context = context,
+                        source = NotificationSource.Backup,
+                        title = "Automatic backup couldn't finish",
+                        body = message,
+                        targetRoute = Routes.SETTINGS_BACKUP,
+                        dedupeKey = "drive_backup_status",
+                    )
+                }
                 Outcome.Failed(error)
             },
         )
