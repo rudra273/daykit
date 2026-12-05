@@ -46,7 +46,9 @@ class AppLockBootReceiver : BroadcastReceiver() {
         val hasArmedSessions = container.focusScheduleCache.getArmed().isNotEmpty()
         // Daily limits are enforced only by the monitor too, so they need it back.
         val hasAppLimits = container.focusAppLimitCache.getEnabledLimits().isNotEmpty()
-        if (hasUsageAccess && (hasPinLockedApps || hasActiveFocusBlocks || hasArmedSessions || hasAppLimits)) {
+        // Minimal Focus Mode also enforces its allowlist via the monitor.
+        val hasMinimalFocus = container.focusModeStore.snapshot().isRunning(System.currentTimeMillis())
+        if (hasUsageAccess && (hasPinLockedApps || hasActiveFocusBlocks || hasArmedSessions || hasAppLimits || hasMinimalFocus)) {
             AppMonitorService.start(context)
         }
 

@@ -121,6 +121,7 @@ import com.daykit.feature.habit.data.HabitDashboard
 import com.daykit.feature.habit.data.HabitGoalType
 import com.daykit.feature.habit.ui.habitColor
 import com.daykit.feature.habit.ui.HabitReminderTime
+import com.daykit.feature.notifications.ui.NotificationBellButton
 import com.daykit.feature.reminder.data.Reminder
 import com.daykit.navigation.Routes
 import kotlinx.coroutines.Dispatchers
@@ -451,6 +452,12 @@ fun TodayScreen(
             subtitle = today.format(java.time.format.DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.getDefault())),
             height = AppTopBarCompactHeight,
             modifier = Modifier.align(Alignment.TopCenter),
+            actions = {
+                NotificationBellButton(
+                    container = container,
+                    onClick = { onOpenTool(Routes.TOOL_NOTIFICATIONS) },
+                )
+            },
         )
     }
 

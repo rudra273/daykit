@@ -35,7 +35,10 @@ class DayflowBackupContributor(
                         .put("endAtMillis", session.endAtMillis)
                         .put("remainingMillis", session.remainingMillis)
                         .put("state", session.state)
-                        .put("finishedAtMillis", session.finishedAtMillis ?: JSONObject.NULL),
+                        .put("finishedAtMillis", session.finishedAtMillis ?: JSONObject.NULL)
+                        .put("durationMillis", session.durationMillis)
+                        .put("minimalMode", session.minimalMode)
+                        .put("label", session.label),
                 )
             }
         })
@@ -112,15 +115,20 @@ class DayflowBackupContributor(
         if (sessions != null) {
             for (i in 0 until sessions.length()) {
                 val row = sessions.getJSONObject(i)
+                val kind = row.getString("kind")
+                val defaultDuration = if (kind == "break") DEFAULT_BREAK_DURATION_MILLIS else DEFAULT_WORK_DURATION_MILLIS
                 repository.importSession(
                     PomodoroSessionEntity(
                         id = row.getString("id"),
-                        kind = row.getString("kind"),
+                        kind = kind,
                         startedAtMillis = row.getLong("startedAtMillis"),
                         endAtMillis = row.getLong("endAtMillis"),
                         remainingMillis = row.getLong("remainingMillis"),
                         state = row.getString("state"),
                         finishedAtMillis = if (row.isNull("finishedAtMillis")) null else row.getLong("finishedAtMillis"),
+                        durationMillis = row.optLong("durationMillis", defaultDuration),
+                        minimalMode = row.optBoolean("minimalMode", false),
+                        label = row.optString("label", ""),
                     ),
                 )
             }

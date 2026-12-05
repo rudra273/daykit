@@ -111,6 +111,9 @@ object AppPreferences {
     const val KEY_TIME_FORMAT = "time_format"
     const val KEY_SNOOZE_MINUTES = "reminder_snooze_minutes"
     const val KEY_REMINDER_FULL_SCREEN = "reminder_full_screen"
+    const val KEY_NOTIFY_FOCUS_SESSION = "notify_focus_session"
+    const val KEY_NOTIFY_FOCUS_LIMITS = "notify_focus_limits"
+    const val KEY_NOTIFY_BACKUP_STATUS = "notify_backup_status"
     const val KEY_START_TAB = "start_tab"
     const val KEY_CUSTOM_NAV_TAB = "custom_nav_tab"
     const val KEY_HOME_HIDDEN_TOOLS = "home_hidden_tools"
@@ -201,6 +204,20 @@ object AppPreferences {
     var reminderFullScreen: Boolean
         get() = prefs?.getBoolean(KEY_REMINDER_FULL_SCREEN, true) ?: true
         set(value) = edit { putBoolean(KEY_REMINDER_FULL_SCREEN, value) }
+
+    // ── DayKit Alerts ──
+
+    var notifyFocusSession: Boolean
+        get() = prefs?.getBoolean(KEY_NOTIFY_FOCUS_SESSION, true) ?: true
+        set(value) = edit { putBoolean(KEY_NOTIFY_FOCUS_SESSION, value) }
+
+    var notifyFocusLimits: Boolean
+        get() = prefs?.getBoolean(KEY_NOTIFY_FOCUS_LIMITS, true) ?: true
+        set(value) = edit { putBoolean(KEY_NOTIFY_FOCUS_LIMITS, value) }
+
+    var notifyBackupStatus: Boolean
+        get() = prefs?.getBoolean(KEY_NOTIFY_BACKUP_STATUS, true) ?: true
+        set(value) = edit { putBoolean(KEY_NOTIFY_BACKUP_STATUS, value) }
 
     // ── Home ──
 

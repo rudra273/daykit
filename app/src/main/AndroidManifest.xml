@@ -30,6 +30,9 @@
         <intent>
             <action android:name="android.settings.SETTINGS" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.DIAL" />
+        </intent>
     </queries>
 
     <application
@@ -51,6 +54,12 @@
             android:launchMode="singleTop"
             android:showWhenLocked="true"
             android:taskAffinity=""
+            android:theme="@style/Theme.DayKit.Lock" />
+
+        <activity
+            android:name=".feature.focus.ui.FocusModeActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
             android:theme="@style/Theme.DayKit.Lock" />
 
         <activity

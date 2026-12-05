@@ -36,6 +36,8 @@ import com.daykit.feature.dayflow.data.DayflowDao
 import com.daykit.feature.dayflow.data.DayflowDayEntity
 import com.daykit.feature.dayflow.data.DayflowPlanItemEntity
 import com.daykit.feature.dayflow.data.PomodoroSessionEntity
+import com.daykit.feature.notifications.data.DayKitNotificationDao
+import com.daykit.feature.notifications.data.DayKitNotificationEntity
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 @Database(
@@ -62,8 +64,9 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         DayflowPlanItemEntity::class,
         DayflowActivityEntity::class,
         DayflowActivityLogEntity::class,
+        DayKitNotificationEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = false,
 )
 abstract class DayKitDatabase : RoomDatabase() {
@@ -79,6 +82,7 @@ abstract class DayKitDatabase : RoomDatabase() {
     abstract fun focusScheduleDao(): FocusScheduleDao
     abstract fun focusAppLimitDao(): FocusAppLimitDao
     abstract fun dayflowDao(): DayflowDao
+    abstract fun dayKitNotificationDao(): DayKitNotificationDao
 
     companion object {
         fun create(
@@ -204,6 +208,44 @@ abstract class DayKitDatabase : RoomDatabase() {
                         )
                         db.execSQL(
                             "CREATE INDEX IF NOT EXISTS index_dayflow_activity_logs_loggedAtMillis ON dayflow_activity_logs (`loggedAtMillis`)",
+                        )
+                    }
+                })
+                .addMigrations(object : androidx.room.migration.Migration(9, 10) {
+                    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        db.execSQL(
+                            "CREATE TABLE IF NOT EXISTS daykit_notifications (" +
+                                "`id` TEXT NOT NULL, " +
+                                "`source` TEXT NOT NULL, " +
+                                "`title` TEXT NOT NULL, " +
+                                "`body` TEXT NOT NULL, " +
+                                "`targetRoute` TEXT NOT NULL, " +
+                                "`dedupeKey` TEXT, " +
+                                "`createdAtMillis` INTEGER NOT NULL, " +
+                                "`readAtMillis` INTEGER, " +
+                                "`dismissedAtMillis` INTEGER, " +
+                                "PRIMARY KEY(`id`))",
+                        )
+                        db.execSQL(
+                            "CREATE INDEX IF NOT EXISTS index_daykit_notifications_createdAtMillis ON daykit_notifications (`createdAtMillis`)",
+                        )
+                        db.execSQL(
+                            "CREATE INDEX IF NOT EXISTS index_daykit_notifications_readAtMillis ON daykit_notifications (`readAtMillis`)",
+                        )
+                        db.execSQL(
+                            "CREATE INDEX IF NOT EXISTS index_daykit_notifications_dedupeKey ON daykit_notifications (`dedupeKey`)",
+                        )
+                        db.execSQL(
+                            "ALTER TABLE dayflow_sessions ADD COLUMN durationMillis INTEGER NOT NULL DEFAULT 1500000",
+                        )
+                        db.execSQL(
+                            "UPDATE dayflow_sessions SET durationMillis = 300000 WHERE kind = 'break'",
+                        )
+                        db.execSQL(
+                            "ALTER TABLE dayflow_sessions ADD COLUMN minimalMode INTEGER NOT NULL DEFAULT 0",
+                        )
+                        db.execSQL(
+                            "ALTER TABLE dayflow_sessions ADD COLUMN label TEXT NOT NULL DEFAULT ''",
                         )
                     }
                 })

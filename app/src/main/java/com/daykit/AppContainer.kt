@@ -28,6 +28,7 @@ import com.daykit.feature.focus.data.FocusAppLimitRepository
 import com.daykit.feature.focus.data.FocusBackupContributor
 import com.daykit.feature.focus.data.FocusBlockStore
 import com.daykit.feature.focus.data.FocusGroupRepository
+import com.daykit.feature.focus.data.FocusModeStore
 import com.daykit.feature.focus.data.FocusRepository
 import com.daykit.feature.focus.data.FocusScheduleCache
 import com.daykit.feature.focus.data.FocusScheduleRepository
@@ -49,6 +50,7 @@ import com.daykit.feature.notes.data.SecureNoteRepository
 import com.daykit.feature.reminder.data.ReminderRepository
 import com.daykit.feature.dayflow.data.DayflowRepository
 import com.daykit.feature.dayflow.data.DayflowBackupContributor
+import com.daykit.feature.notifications.data.NotificationRepository
 import java.io.File
 
 class AppContainer(context: Context) {
@@ -72,6 +74,7 @@ class AppContainer(context: Context) {
     val sessionValueCipher = SessionValueCipher(sensitiveKeyManager)
     val lockedPackageCache = LockedPackageCache(appContext)
     val focusBlockStore = FocusBlockStore(appContext)
+    val focusModeStore = FocusModeStore(appContext)
     val focusScheduleCache = FocusScheduleCache(appContext)
     val focusAppLimitCache = FocusAppLimitCache(appContext)
     val settingFlagCache = SettingFlagCache(appContext)
@@ -111,6 +114,7 @@ class AppContainer(context: Context) {
         runCatching { pinHardwareBinding.clear() }
         runCatching { lockedPackageCache.clear() }
         runCatching { focusBlockStore.clear() }
+        runCatching { focusModeStore.clear() }
         runCatching { focusScheduleCache.clear() }
         runCatching { focusAppLimitCache.clear() }
         runCatching { settingFlagCache.clear() }
@@ -183,6 +187,10 @@ class AppContainer(context: Context) {
 
     val dayflowRepository: DayflowRepository by lazy {
         DayflowRepository(database.dayflowDao())
+    }
+
+    val notificationRepository: NotificationRepository by lazy {
+        NotificationRepository(database.dayKitNotificationDao())
     }
 
     val vaultFileRepository: VaultFileRepository by lazy {

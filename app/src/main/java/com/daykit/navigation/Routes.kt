@@ -58,6 +58,7 @@ object Routes {
     const val TOOL_EVENTLIGHT = "tool/eventlight"
     const val TOOL_DEVICE_MANAGER = "tool/device_manager"
     const val TOOL_CANVAS = "tool/canvas"
+    const val TOOL_NOTIFICATIONS = "tool/notifications"
 
     const val SETTINGS_SECURITY = "settings/security"
     const val SETTINGS_GENERAL = "settings/general"

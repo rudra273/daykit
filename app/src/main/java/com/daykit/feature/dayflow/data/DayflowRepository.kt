@@ -291,19 +291,44 @@ class DayflowRepository(private val dao: DayflowDao) {
         normalize(dao.getActiveSession())
     }
 
-    suspend fun start(kind: String): PomodoroSessionEntity = mutex.withLock {
+    suspend fun start(
+        kind: String,
+        durationMillis: Long? = null,
+        minimalMode: Boolean = false,
+        label: String = "",
+    ): PomodoroSessionEntity = mutex.withLock {
         val active = normalize(dao.getActiveSession())
-        require(active == null) { "Finish the current Pomodoro first" }
+        require(active == null) { "Finish the current focus session first" }
         val now = System.currentTimeMillis()
-        val duration = if (kind == "break") 5 * 60_000L else 25 * 60_000L
-        val session = PomodoroSessionEntity(
-            UUID.randomUUID().toString(),
-            kind,
-            now,
-            now + duration,
-            duration,
-            "running",
-        )
+        val planned = (durationMillis ?: if (kind == "break") DEFAULT_BREAK_DURATION_MILLIS else DEFAULT_WORK_DURATION_MILLIS)
+            .coerceAtLeast(0L)
+        val session = if (planned == 0L) {
+            PomodoroSessionEntity(
+                id = UUID.randomUUID().toString(),
+                kind = kind,
+                startedAtMillis = now,
+                endAtMillis = now,
+                remainingMillis = 0L,
+                state = "running",
+                finishedAtMillis = null,
+                durationMillis = 0L,
+                minimalMode = minimalMode,
+                label = label.trim(),
+            )
+        } else {
+            PomodoroSessionEntity(
+                id = UUID.randomUUID().toString(),
+                kind = kind,
+                startedAtMillis = now,
+                endAtMillis = now + planned,
+                remainingMillis = planned,
+                state = "running",
+                finishedAtMillis = null,
+                durationMillis = planned,
+                minimalMode = minimalMode,
+                label = label.trim(),
+            )
+        }
         dao.upsertSession(session)
         session
     }
@@ -311,10 +336,19 @@ class DayflowRepository(private val dao: DayflowDao) {
     suspend fun pause(): PomodoroSessionEntity? = mutex.withLock {
         val current = normalize(dao.getActiveSession()) ?: return@withLock null
         if (current.state != "running") return@withLock current
-        val updated = current.copy(
-            state = "paused",
-            remainingMillis = (current.endAtMillis - System.currentTimeMillis()).coerceAtLeast(0),
-        )
+        val now = System.currentTimeMillis()
+        val updated = if (current.durationMillis <= 0L) {
+            val anchor = if (current.endAtMillis > 0L) current.endAtMillis else current.startedAtMillis
+            current.copy(
+                state = "paused",
+                remainingMillis = (now - anchor).coerceAtLeast(0L),
+            )
+        } else {
+            current.copy(
+                state = "paused",
+                remainingMillis = (current.endAtMillis - now).coerceAtLeast(0L),
+            )
+        }
         dao.upsertSession(updated)
         updated
     }
@@ -322,30 +356,68 @@ class DayflowRepository(private val dao: DayflowDao) {
     suspend fun resume(): PomodoroSessionEntity? = mutex.withLock {
         val current = normalize(dao.getActiveSession()) ?: return@withLock null
         if (current.state != "paused") return@withLock current
-        val updated = current.copy(
-            state = "running",
-            endAtMillis = System.currentTimeMillis() + current.remainingMillis,
-        )
+        val now = System.currentTimeMillis()
+        val updated = if (current.durationMillis <= 0L) {
+            current.copy(
+                state = "running",
+                endAtMillis = now - current.remainingMillis.coerceAtLeast(0L),
+            )
+        } else {
+            current.copy(
+                state = "running",
+                endAtMillis = now + current.remainingMillis.coerceAtLeast(0L),
+            )
+        }
         dao.upsertSession(updated)
         updated
     }
 
-    suspend fun stop(): PomodoroSessionEntity? = mutex.withLock {
+    suspend fun stop(markOpenEndedCompleted: Boolean = false): PomodoroSessionEntity? = mutex.withLock {
         val current = normalize(dao.getActiveSession()) ?: return@withLock null
         val now = System.currentTimeMillis()
-        val remaining = if (current.state == "running") {
-            (current.endAtMillis - now).coerceAtLeast(0)
+        val updated = if (current.durationMillis <= 0L) {
+            val elapsed = sessionElapsedMillis(current, now)
+            val finalState = if (markOpenEndedCompleted || elapsed >= 60_000L) "completed" else "stopped"
+            current.copy(state = finalState, remainingMillis = elapsed, finishedAtMillis = now)
         } else {
-            current.remainingMillis
+            val remaining = if (current.state == "running") {
+                (current.endAtMillis - now).coerceAtLeast(0L)
+            } else {
+                current.remainingMillis
+            }
+            current.copy(state = "stopped", remainingMillis = remaining, finishedAtMillis = now)
         }
-        val updated = current.copy(state = "stopped", remainingMillis = remaining, finishedAtMillis = now)
+        dao.upsertSession(updated)
+        updated
+    }
+
+    /** Marks a specific running session completed (e.g., when a timed Minimal Mode expires in the background). */
+    suspend fun completeSessionById(
+        sessionId: String,
+        finishedAtMillis: Long = System.currentTimeMillis(),
+    ): PomodoroSessionEntity? = mutex.withLock {
+        val current = dao.getActiveSession() ?: return@withLock null
+        if (current.id != sessionId) return@withLock null
+        val updated = if (current.durationMillis <= 0L) {
+            current.copy(
+                state = "completed",
+                remainingMillis = sessionElapsedMillis(current, finishedAtMillis),
+                finishedAtMillis = finishedAtMillis,
+            )
+        } else {
+            current.copy(
+                state = "completed",
+                remainingMillis = 0L,
+                finishedAtMillis = finishedAtMillis,
+            )
+        }
         dao.upsertSession(updated)
         updated
     }
 
     private suspend fun normalize(session: PomodoroSessionEntity?): PomodoroSessionEntity? {
         if (session == null) return null
-        if (session.state == "running" && System.currentTimeMillis() >= session.endAtMillis) {
+        if (session.durationMillis > 0L && session.state == "running" && System.currentTimeMillis() >= session.endAtMillis) {
             dao.upsertSession(
                 session.copy(
                     state = "completed",

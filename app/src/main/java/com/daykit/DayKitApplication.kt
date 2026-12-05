@@ -105,6 +105,7 @@ class DayKitApplication : Application() {
                 container.secureNoteRepository.purgeExpiredTrash()
                 container.keyStoreRepository.purgeExpiredTrash()
                 container.vaultFileRepository.purgeExpiredTrash()
+                container.notificationRepository.purgeExpired()
             }.onFailure { error ->
                 Log.w(TAG, "Could not purge Recently deleted", error)
             }

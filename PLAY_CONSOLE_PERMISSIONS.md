@@ -12,22 +12,24 @@ These require a written justification in the Play Console (some trigger manual
 review). Paste the "Justification" text into the corresponding declaration.
 
 ### `PACKAGE_USAGE_STATS` (Usage Access) — sensitive, expect manual review
-**Features:** App Lock, Focus (daily limits), Device Manager.
+**Features:** App Lock, Focus (daily limits & Minimal Focus Mode), Device Manager.
 **Justification:** DayKit uses Usage Access for three user-facing features, all
 processed only on the device:
 1. **App Lock** — detects which app is in the foreground so the PIN/password
    challenge appears for the apps the user chose to lock. Android offers no other
    supported way to do this.
-2. **Focus daily limits** — measures today's time in the apps the user put under a
-   daily limit, so the app can be blocked once the limit is reached, and suggests
-   limits from the past week's usage.
+2. **Focus (daily limits & Minimal Focus Mode)** — measures today's time in the
+   apps the user put under a daily limit, suggests limits from the past week's
+   usage, and during an active Minimal Focus session redirects non-allowed apps
+   back to DayKit's distraction-free Minimal Screen (while always keeping
+   user-selected apps and emergency/phone dialers accessible).
 3. **Device Manager** — shows the user their own most-used and least recently used
    apps (from the usage history Android keeps, up to ~90 days) to help them clean
    up unused apps.
 Usage Access is requested from onboarding and from these screens, with an
 explanation of why it is needed. Usage data is never uploaded, shared, sold, or
-included in backups; DayKit stores only the lock list, limits and schedules the
-user sets.
+included in backups; DayKit stores only the lock list, allowed-app choices,
+limits, and schedules the user sets.
 
 ### `SYSTEM_ALERT_WINDOW` (Display over other apps / Overlay)
 **Feature:** App Lock + Event Light.

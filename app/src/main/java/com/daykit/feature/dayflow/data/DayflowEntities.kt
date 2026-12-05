@@ -13,6 +13,9 @@ data class DayflowDayEntity(
     val journalTitle: String = "",
 )
 
+const val DEFAULT_WORK_DURATION_MILLIS = 25 * 60_000L
+const val DEFAULT_BREAK_DURATION_MILLIS = 5 * 60_000L
+
 @Entity(tableName = "dayflow_sessions")
 data class PomodoroSessionEntity(
     @PrimaryKey val id: String,
@@ -22,6 +25,12 @@ data class PomodoroSessionEntity(
     val remainingMillis: Long,
     val state: String,
     val finishedAtMillis: Long? = null,
+    /** Planned session duration in millis; 0 = open-ended focus session. */
+    val durationMillis: Long = DEFAULT_WORK_DURATION_MILLIS,
+    /** True when launched with Minimal Focus Mode screen enforcement. */
+    val minimalMode: Boolean = false,
+    /** Optional user focus label (e.g., "Deep Work", "Study"). */
+    val label: String = "",
 )
 
 /** A date-scoped daily plan task (Today, Tomorrow, or any LocalDate). */

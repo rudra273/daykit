@@ -86,11 +86,14 @@ import com.daykit.core.permissions.PermissionIntents
 import com.daykit.feature.applock.domain.InstalledApp
 import com.daykit.feature.focus.data.ArmedSchedule
 import com.daykit.feature.focus.data.FocusAppLimit
+import com.daykit.feature.focus.data.FocusEssentialPackages
 import com.daykit.feature.focus.data.FocusGroup
 import com.daykit.feature.focus.data.FocusRecurrence
 import com.daykit.feature.focus.data.FocusSchedule
 import com.daykit.feature.focus.data.FocusSuggestionFilter
+import com.daykit.feature.focus.data.FocusUnlockStyle
 import com.daykit.feature.focus.data.FocusUsageTracker
+import com.daykit.feature.focus.service.FocusNotifier
 import com.daykit.feature.focus.service.FocusScheduleScheduler
 import com.daykit.feature.widget.updateDayflowWidgets
 import kotlinx.coroutines.Dispatchers
@@ -109,7 +112,7 @@ enum class FocusTab(val label: String) {
     Apps("Apps"),
     Routines("Routines"),
     Shorts("Shorts"),
-    Timer("Timer"),
+    Timer("Session"),
 }
 
 /**
@@ -244,6 +247,15 @@ private fun FocusHome(
     val pomodoroSessions by container.dayflowRepository
         .observeSessions()
         .collectAsStateWithLifecycle(initialValue = emptyList())
+    val focusModeSnapshot by container.focusModeStore
+        .state
+        .collectAsStateWithLifecycle()
+
+    var selectedDurationMinutes by rememberSaveable { mutableStateOf(25) }
+    var selectedFocusLabel by rememberSaveable { mutableStateOf("") }
+    var minimalModeEnabled by rememberSaveable { mutableStateOf(false) }
+    var minimalSetupOpen by remember { mutableStateOf(false) }
+    var previewUnlockStyle by remember { mutableStateOf<FocusUnlockStyle?>(null) }
 
     var installedApps by remember { mutableStateOf<List<InstalledApp>?>(null) }
     var lockPickerOpen by remember { mutableStateOf(false) }
@@ -275,12 +287,29 @@ private fun FocusHome(
     // repository flow and by the armed-window projection.
     var nowMillis by remember { mutableStateOf(System.currentTimeMillis()) }
     var armed by remember { mutableStateOf<List<ArmedSchedule>>(emptyList()) }
+    var trackedRunningId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         while (true) {
-            nowMillis = System.currentTimeMillis()
+            val now = System.currentTimeMillis()
+            nowMillis = now
             armed = container.focusScheduleRepository.armedSchedules()
             todayUsage = container.focusAppLimitRepository.getTodayUsageMap()
-            container.dayflowRepository.currentSession()
+            val prevActive = pomodoroSessions.firstOrNull { it.id == trackedRunningId }
+            val live = container.dayflowRepository.currentSession()
+            if (live != null) {
+                trackedRunningId = live.id
+            } else if (trackedRunningId != null) {
+                if (prevActive != null && prevActive.kind == "work" && prevActive.durationMillis > 0L && now >= prevActive.endAtMillis) {
+                    FocusNotifier.notifySessionCompleted(
+                        context = context,
+                        sessionId = prevActive.id,
+                        minutes = (prevActive.durationMillis / 60_000L).coerceAtLeast(1L),
+                        minimalMode = prevActive.minimalMode,
+                        label = prevActive.label,
+                    )
+                }
+                trackedRunningId = null
+            }
             delay(1000L)
         }
     }
@@ -294,6 +323,9 @@ private fun FocusHome(
     LaunchedEffect(Unit) {
         installedApps = container.installedAppProvider.loadLaunchableApps()
             .filterNot { it.packageName == context.packageName }
+        container.focusModeStore.ensureDefaultAllowedPackages(
+            FocusEssentialPackages.defaultStarterAllowedPackages(context),
+        )
     }
 
     // Seed a useful starter set without guessing from display names. The
@@ -394,6 +426,51 @@ private fun FocusHome(
             ) {
                 when (selectedTab) {
                     FocusTab.Apps -> {
+                        if (focusModeSnapshot.isRunning(nowMillis)) {
+                            item(key = "minimal-live-banner") {
+                                val accent = MaterialTheme.extendedColors.accents.blue
+                                AppCard(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { context.startActivity(FocusModeActivity.intent(context)) },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(Spacing.md),
+                                    ) {
+                                        AccentIconTile(
+                                            icon = Icons.Rounded.SelfImprovement,
+                                            accent = accent,
+                                            size = 38.dp,
+                                            iconSize = 20.dp,
+                                        )
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                text = focusModeSnapshot.label.ifBlank { "Minimal Focus active" },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Text(
+                                                text = if (focusModeSnapshot.isQuickPeeking(nowMillis)) {
+                                                    "Quick Peek active · Tap to return"
+                                                } else {
+                                                    "Only allowed apps & Emergency are open · Tap to return"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.extendedColors.textMuted,
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChevronRight,
+                                            contentDescription = null,
+                                            tint = accent,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         if (!hasUsageAccess) {
                             item(key = "perm-usage") {
                                 WarningCard(
@@ -622,10 +699,41 @@ private fun FocusHome(
                         pomodoroTabItems(
                             sessions = pomodoroSessions,
                             nowMillis = nowMillis,
+                            selectedDurationMinutes = selectedDurationMinutes,
+                            selectedLabel = selectedFocusLabel,
+                            minimalModeEnabled = minimalModeEnabled,
+                            hasUsageAccess = hasUsageAccess,
+                            focusModeSnapshot = focusModeSnapshot,
+                            onSelectDurationMinutes = { selectedDurationMinutes = it },
+                            onSelectLabel = { selectedFocusLabel = it },
+                            onToggleMinimalMode = { minimalModeEnabled = it },
+                            onOpenMinimalSetup = { minimalSetupOpen = true },
+                            onGrantUsageAccess = {
+                                container.sensitiveKeyManager.expectingActivityResult = true
+                                runCatching { context.startActivity(PermissionIntents.usageAccessSettings()) }
+                            },
+                            onOpenMinimalScreen = {
+                                context.startActivity(FocusModeActivity.intent(context))
+                            },
                             onStartWork = {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                val plannedMillis = if (selectedDurationMinutes <= 0) 0L else selectedDurationMinutes * 60_000L
                                 errors.launchGuarded("Couldn't start focus session.") {
-                                    container.dayflowRepository.start("work")
+                                    val started = container.dayflowRepository.start(
+                                        kind = "work",
+                                        durationMillis = plannedMillis,
+                                        minimalMode = minimalModeEnabled,
+                                        label = selectedFocusLabel,
+                                    )
+                                    if (minimalModeEnabled) {
+                                        container.focusModeStore.start(
+                                            sessionId = started.id,
+                                            label = selectedFocusLabel,
+                                            durationMillis = plannedMillis,
+                                        )
+                                        onMonitorNeeded()
+                                        context.startActivity(FocusModeActivity.intent(context))
+                                    }
                                     updateDayflowWidgets(context)
                                 }
                             },
@@ -659,6 +767,29 @@ private fun FocusHome(
                 }
             }
         }
+    }
+
+    if (minimalSetupOpen) {
+        FocusMinimalSetupSheet(
+            snapshot = focusModeSnapshot,
+            installedApps = installedApps,
+            onSelectUnlockStyle = { style -> container.focusModeStore.setUnlockStyle(style) },
+            onToggleQuickPeek = { enabled -> container.focusModeStore.setQuickPeekEnabled(enabled) },
+            onUpdateAllowedPackages = { pkgs -> container.focusModeStore.setAllowedPackages(pkgs) },
+            onPreviewUnlockStyle = { style -> previewUnlockStyle = style },
+            onDismiss = { minimalSetupOpen = false },
+        )
+    }
+
+    previewUnlockStyle?.let { style ->
+        FocusUnlockPreviewDialog(
+            style = style,
+            onSolved = {
+                previewUnlockStyle = null
+                errors.show("${style.label} unlocked!")
+            },
+            onDismiss = { previewUnlockStyle = null },
+        )
     }
 
     if (lockPickerOpen) {
@@ -1468,6 +1599,9 @@ private fun FocusGroupEditorHost(
     LaunchedEffect(Unit) {
         installedApps = container.installedAppProvider.loadLaunchableApps()
             .filterNot { it.packageName == context.packageName }
+        container.focusModeStore.ensureDefaultAllowedPackages(
+            FocusEssentialPackages.defaultStarterAllowedPackages(context),
+        )
     }
 
     // Only the sheet shows; a backdrop Scaffold would double the top bar.

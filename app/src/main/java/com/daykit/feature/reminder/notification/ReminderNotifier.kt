@@ -14,7 +14,10 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.daykit.MainActivity
 import com.daykit.R
+import com.daykit.feature.notifications.data.DayKitNotificationCenter
+import com.daykit.feature.notifications.data.NotificationSource
 import com.daykit.feature.reminder.ui.ReminderAlarmActivity
+import com.daykit.navigation.Routes
 
 object ReminderNotifier {
     const val CHANNEL_ID = "reminders"
@@ -78,10 +81,21 @@ object ReminderNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val body = timeRemainingText(occurrenceMillis)
+        if (alert) {
+            DayKitNotificationCenter.recordAsync(
+                context = appContext,
+                source = NotificationSource.Reminder,
+                title = title,
+                body = body,
+                targetRoute = Routes.TOOL_REMINDERS,
+                dedupeKey = "reminder:$reminderId:$occurrenceMillis",
+            )
+        }
         val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
-            .setContentText(timeRemainingText(occurrenceMillis))
+            .setContentText(body)
             .setContentIntent(openPendingIntent)
             .setDeleteIntent(dismissedPendingIntent)
             // The user can choose a plain heads-up notification over the alarm page.

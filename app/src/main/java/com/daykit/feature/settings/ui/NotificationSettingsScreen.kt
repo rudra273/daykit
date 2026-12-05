@@ -15,10 +15,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.AlarmOn
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Snooze
 import androidx.compose.material3.MaterialTheme
@@ -59,7 +63,10 @@ private data class PermissionRow(
 )
 
 @Composable
-fun NotificationSettingsScreen(onBack: () -> Unit) {
+fun NotificationSettingsScreen(
+    onBack: () -> Unit,
+    onOpenHistory: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val accents = MaterialTheme.extendedColors.accents
@@ -72,6 +79,15 @@ fun NotificationSettingsScreen(onBack: () -> Unit) {
     }
     val fullScreen by AppPreferences.rememberPreference(AppPreferences.KEY_REMINDER_FULL_SCREEN) {
         AppPreferences.reminderFullScreen
+    }
+    val notifyFocusSession by AppPreferences.rememberPreference(AppPreferences.KEY_NOTIFY_FOCUS_SESSION) {
+        AppPreferences.notifyFocusSession
+    }
+    val notifyFocusLimits by AppPreferences.rememberPreference(AppPreferences.KEY_NOTIFY_FOCUS_LIMITS) {
+        AppPreferences.notifyFocusLimits
+    }
+    val notifyBackupStatus by AppPreferences.rememberPreference(AppPreferences.KEY_NOTIFY_BACKUP_STATUS) {
+        AppPreferences.notifyBackupStatus
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -116,6 +132,64 @@ fun NotificationSettingsScreen(onBack: () -> Unit) {
                     leadingAccent = accents.purple,
                     trailing = { NavChevron() },
                     onClick = { context.startActivity(reminderChannelSettings(context)) },
+                )
+            }
+        }
+
+        item { SectionHeader("DayKit Alerts") }
+        item {
+            AppCard(contentPadding = PaddingValues(0.dp)) {
+                if (onOpenHistory != null) {
+                    AppListRow(
+                        headline = "Notification Center",
+                        supporting = "View all active alerts and 30-day history",
+                        leadingIcon = Icons.Rounded.History,
+                        leadingAccent = accents.blue,
+                        trailing = { NavChevron() },
+                        onClick = onOpenHistory,
+                    )
+                    RowDivider()
+                }
+                AppListRow(
+                    headline = "Focus Session Complete",
+                    supporting = "Alert when a Pomodoro or Minimal Focus session ends",
+                    leadingIcon = Icons.Rounded.HourglassTop,
+                    leadingAccent = accents.indigo,
+                    onClick = { AppPreferences.notifyFocusSession = !notifyFocusSession },
+                    trailing = {
+                        AppSwitch(
+                            checked = notifyFocusSession,
+                            onCheckedChange = { AppPreferences.notifyFocusSession = it },
+                        )
+                    },
+                )
+                RowDivider()
+                AppListRow(
+                    headline = "Routines & Daily Limits",
+                    supporting = "Notify when routines start/end or a daily limit is hit",
+                    leadingIcon = Icons.Rounded.NotificationsActive,
+                    leadingAccent = accents.red,
+                    onClick = { AppPreferences.notifyFocusLimits = !notifyFocusLimits },
+                    trailing = {
+                        AppSwitch(
+                            checked = notifyFocusLimits,
+                            onCheckedChange = { AppPreferences.notifyFocusLimits = it },
+                        )
+                    },
+                )
+                RowDivider()
+                AppListRow(
+                    headline = "Backup Status",
+                    supporting = "Log automatic Google Drive backup results",
+                    leadingIcon = Icons.Rounded.CloudDone,
+                    leadingAccent = accents.teal,
+                    onClick = { AppPreferences.notifyBackupStatus = !notifyBackupStatus },
+                    trailing = {
+                        AppSwitch(
+                            checked = notifyBackupStatus,
+                            onCheckedChange = { AppPreferences.notifyBackupStatus = it },
+                        )
+                    },
                 )
             }
         }
