@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -62,8 +64,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -151,43 +155,56 @@ fun NotificationBellButton(
     }
     val totalBadge = unreadCount + dueReminders
 
-    IconButton(
-        onClick = onClick,
-        modifier = modifier.semantics {
-            contentDescription = if (totalBadge > 0) {
-                "Notifications, $totalBadge unread"
-            } else {
-                "Notifications"
-            }
-        },
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        IconButton(
+            onClick = onClick,
+            modifier = Modifier.semantics {
+                contentDescription = if (totalBadge > 0) {
+                    "Notifications, $totalBadge unread"
+                } else {
+                    "Notifications"
+                }
+            },
+        ) {
             Icon(
                 imageVector = if (totalBadge > 0) Icons.Rounded.Notifications else Icons.Rounded.NotificationsNone,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurface,
             )
-            if (totalBadge > 0) {
+        }
+        if (totalBadge > 0) {
+            // Anchor relative to the 24dp icon outside IconButton so the 40dp circular
+            // IconButton clip cannot slice the badge, and wider counts ("9+") grow outward.
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clearAndSetSemantics {},
+            ) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = 5.dp, y = (-4).dp)
+                        .align(Alignment.TopStart)
+                        .offset(x = 13.dp, y = (-3).dp)
+                        .wrapContentSize(align = Alignment.TopStart, unbounded = true)
+                        .defaultMinSize(minWidth = 15.dp, minHeight = 15.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.extendedColors.danger)
-                        .padding(horizontal = if (totalBadge > 9) 4.dp else 0.dp)
-                        .size(
-                            width = if (totalBadge > 9) 20.dp else 16.dp,
-                            height = 16.dp,
-                        ),
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = if (totalBadge > 9) "9+" else totalBadge.toString(),
                         color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        lineHeight = 10.sp,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 11.sp,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        ),
                         maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
