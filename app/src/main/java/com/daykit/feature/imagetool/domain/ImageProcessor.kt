@@ -68,8 +68,8 @@ object ImageMath {
      */
     fun decodeScale(width: Int, height: Int, crop: CropRect?, maxDimension: Int?): Float {
         val (cw, ch) = croppedSize(width, height, crop)
-        val (fw, _) = fitWithin(cw, ch, maxDimension)
-        return (fw.toFloat() / cw).coerceAtMost(1f)
+        val (fw, fh) = fitWithin(cw, ch, maxDimension)
+        return minOf(fw.toFloat() / cw, fh.toFloat() / ch).coerceAtMost(1f)
     }
 
     /**
@@ -139,38 +139,50 @@ object ImageProcessor {
             )
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
-        if (crop != null) {
-            val x = (crop.left * bitmap.width).roundToInt().coerceIn(0, bitmap.width - 1)
-            val y = (crop.top * bitmap.height).roundToInt().coerceIn(0, bitmap.height - 1)
-            val w = ((crop.right - crop.left) * bitmap.width).roundToInt().coerceIn(1, bitmap.width - x)
-            val h = ((crop.bottom - crop.top) * bitmap.height).roundToInt().coerceIn(1, bitmap.height - y)
-            bitmap = Bitmap.createBitmap(bitmap, x, y, w, h)
-        }
-        if (options.format == OutputFormat.JPEG && bitmap.hasAlpha()) bitmap = bitmap.flattenOnWhite()
+        try {
+            if (crop != null) {
+                val x = (crop.left * bitmap.width).roundToInt().coerceIn(0, bitmap.width - 1)
+                val y = (crop.top * bitmap.height).roundToInt().coerceIn(0, bitmap.height - 1)
+                val w = ((crop.right - crop.left) * bitmap.width).roundToInt().coerceIn(1, bitmap.width - x)
+                val h = ((crop.bottom - crop.top) * bitmap.height).roundToInt().coerceIn(1, bitmap.height - y)
+                val cropped = Bitmap.createBitmap(bitmap, x, y, w, h)
+                if (cropped !== bitmap) bitmap.recycle()
+                bitmap = cropped
+            }
+            if (options.format == OutputFormat.JPEG && bitmap.hasAlpha()) {
+                val flattened = bitmap.flattenOnWhite()
+                if (flattened !== bitmap) bitmap.recycle()
+                bitmap = flattened
+            }
 
-        val target = options.targetBytes
-        if (target == null) {
-            return ProcessedImage(bitmap.encode(options.format, ImageMath.DEFAULT_QUALITY), bitmap.width, bitmap.height, options.format, true)
-        }
+            val target = options.targetBytes
+            if (target == null) {
+                return ProcessedImage(bitmap.encode(options.format, ImageMath.DEFAULT_QUALITY), bitmap.width, bitmap.height, options.format, true)
+            }
 
-        var shrinks = 0
-        while (true) {
-            val quality = if (options.format.lossy) {
-                ImageMath.searchQuality(target) { bitmap.encode(options.format, it).size.toLong() }
-            } else {
-                if (bitmap.encode(options.format, 100).size <= target) 100 else null
+            var shrinks = 0
+            while (true) {
+                val quality = if (options.format.lossy) {
+                    ImageMath.searchQuality(target) { bitmap.encode(options.format, it).size.toLong() }
+                } else {
+                    if (bitmap.encode(options.format, 100).size <= target) 100 else null
+                }
+                if (quality != null) {
+                    return ProcessedImage(bitmap.encode(options.format, quality), bitmap.width, bitmap.height, options.format, true)
+                }
+                val nextW = (bitmap.width * ImageMath.SHRINK_STEP).roundToInt()
+                val nextH = (bitmap.height * ImageMath.SHRINK_STEP).roundToInt()
+                if (shrinks >= ImageMath.MAX_SHRINKS || nextW < ImageMath.MIN_EDGE || nextH < ImageMath.MIN_EDGE) {
+                    val q = if (options.format.lossy) ImageMath.MIN_QUALITY else 100
+                    return ProcessedImage(bitmap.encode(options.format, q), bitmap.width, bitmap.height, options.format, false)
+                }
+                val scaled = Bitmap.createScaledBitmap(bitmap, nextW, nextH, true)
+                if (scaled !== bitmap) bitmap.recycle()
+                bitmap = scaled
+                shrinks++
             }
-            if (quality != null) {
-                return ProcessedImage(bitmap.encode(options.format, quality), bitmap.width, bitmap.height, options.format, true)
-            }
-            val nextW = (bitmap.width * ImageMath.SHRINK_STEP).roundToInt()
-            val nextH = (bitmap.height * ImageMath.SHRINK_STEP).roundToInt()
-            if (shrinks >= ImageMath.MAX_SHRINKS || nextW < ImageMath.MIN_EDGE || nextH < ImageMath.MIN_EDGE) {
-                val q = if (options.format.lossy) ImageMath.MIN_QUALITY else 100
-                return ProcessedImage(bitmap.encode(options.format, q), bitmap.width, bitmap.height, options.format, false)
-            }
-            bitmap = Bitmap.createScaledBitmap(bitmap, nextW, nextH, true)
-            shrinks++
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
         }
     }
 

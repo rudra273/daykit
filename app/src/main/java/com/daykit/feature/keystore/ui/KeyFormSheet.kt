@@ -294,11 +294,21 @@ private fun TemplateFieldInput(
     val capitalization = if (spec.uppercase) KeyboardCapitalization.Characters else KeyboardCapitalization.None
     fun sanitize(input: String) = KeyFieldFormat.sanitizeInput(spec.kind, input, spec.uppercase)
     when (spec.kind) {
-        KeyFieldKind.Text, KeyFieldKind.MaskedId -> AppTextField(
+        KeyFieldKind.Text -> AppTextField(
             value = field.value,
             onValueChange = { onValueChange(sanitize(it)) },
             label = spec.label,
             keyboardOptions = KeyboardOptions(capitalization = capitalization),
+        )
+        KeyFieldKind.MaskedId -> AppTextField(
+            value = field.value,
+            onValueChange = { onValueChange(sanitize(it)) },
+            label = spec.label,
+            keyboardOptions = KeyboardOptions(
+                capitalization = capitalization,
+                keyboardType = KeyboardType.Password,
+                autoCorrectEnabled = false,
+            ),
         )
         KeyFieldKind.Url -> AppTextField(
             value = field.value,
@@ -323,7 +333,10 @@ private fun TemplateFieldInput(
                 value = field.value,
                 onValueChange = { onValueChange(sanitize(it)) },
                 label = spec.label,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.NumberPassword,
+                    autoCorrectEnabled = false,
+                ),
                 visualTransformation = SeparatorTransformation(' ') { CardNumbers.groupBreaks(it) },
                 supportingText = when {
                     looksWrong -> "This number doesn't look right. Check for a typo."
@@ -365,7 +378,11 @@ private fun TemplateFieldInput(
                 onValueChange = onValueChange,
                 label = spec.label,
                 singleLine = false,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    keyboardType = KeyboardType.Password,
+                    autoCorrectEnabled = false,
+                ),
                 supportingText = if (words > 0) "$words words" else "Words separated by spaces",
             )
         }
@@ -376,7 +393,11 @@ private fun TemplateFieldInput(
                 onValueChange = onValueChange,
                 label = spec.label,
                 singleLine = false,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    keyboardType = KeyboardType.Password,
+                    autoCorrectEnabled = false,
+                ),
                 supportingText = if (count > 0) "$count codes" else "Paste the codes, one per line",
             )
         }

@@ -6,6 +6,8 @@ import com.daykit.core.security.SensitiveDataLockedException
 import com.daykit.core.security.ValueCipher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import java.util.UUID
 
@@ -19,14 +21,16 @@ class KeyStoreRepository(
     private val cipher: ValueCipher,
     private val onSaved: (KeyStoreEntry) -> Unit = {},
     private val onRemoved: (entryId: String) -> Unit = {},
+    private val unlockedFlow: Flow<Boolean> = flowOf(true),
 ) {
     fun observeEntries(): Flow<List<KeyStoreEntry>> {
-        return dao.observeAll().map { entities ->
-            entities.mapNotNull { entity -> entity.toDomainOrNull() }
+        return combine(dao.observeAll(), unlockedFlow) { entities, unlocked ->
+            if (!unlocked) {
+                emptyList()
+            } else {
+                entities.mapNotNull { entity -> entity.toDomainOrThrowIfLocked() }
+            }
         }.catch { error ->
-            // If the DB re-queries in the instant between the key being wiped
-            // (background) and the unlock gate recomposing, decryption throws.
-            // Emit nothing rather than crash — the gate is about to take over.
             if (error is SensitiveDataLockedException) emit(emptyList()) else throw error
         }
     }
@@ -105,8 +109,12 @@ class KeyStoreRepository(
     }
 
     fun observeTrash(): Flow<List<KeyStoreEntry>> {
-        return dao.observeTrash().map { entities ->
-            entities.mapNotNull { entity -> entity.toDomainOrNull() }
+        return combine(dao.observeTrash(), unlockedFlow) { entities, unlocked ->
+            if (!unlocked) {
+                emptyList()
+            } else {
+                entities.mapNotNull { entity -> entity.toDomainOrThrowIfLocked() }
+            }
         }.catch { error ->
             if (error is SensitiveDataLockedException) emit(emptyList()) else throw error
         }
@@ -122,24 +130,28 @@ class KeyStoreRepository(
     }
 
     suspend fun exportRecords(): List<KeyStoreBackupRecord> {
-        return dao.getAll().mapNotNull { entity -> entity.toDomainOrNull() }
-            .map { entry ->
-                KeyStoreBackupRecord(
-                    entryId = entry.entryId,
-                    name = entry.name,
-                    label = entry.label,
-                    document = KeyEntryDocument(entry.type, entry.fields, entry.usedCodes),
-                    version = entry.version,
-                    createdAtMillis = entry.createdAtMillis,
-                    updatedAtMillis = entry.updatedAtMillis,
-                )
-            }
+        return dao.getAll().mapNotNull { entity ->
+            entity.toDomainOrThrowIfLocked()
+        }.map { entry ->
+            KeyStoreBackupRecord(
+                entryId = entry.entryId,
+                name = entry.name,
+                label = entry.label,
+                document = KeyEntryDocument(entry.type, entry.fields, entry.usedCodes),
+                version = entry.version,
+                createdAtMillis = entry.createdAtMillis,
+                updatedAtMillis = entry.updatedAtMillis,
+            )
+        }
     }
 
     suspend fun importRecords(records: List<KeyStoreBackupRecord>) {
         records.forEach { record ->
             val existing = dao.getByEntryId(record.entryId)
-            if (existing == null || record.updatedAtMillis > existing.updatedAtMillis) {
+            if (existing == null ||
+                existing.deletedAtMillis != null ||
+                record.updatedAtMillis > existing.updatedAtMillis
+            ) {
                 dao.upsert(
                     encryptedEntity(
                         id = existing?.id ?: 0,
@@ -217,6 +229,13 @@ class KeyStoreRepository(
     }
 
     private fun KeyStoreEntryEntity.toDomainOrNull(): KeyStoreEntry? = toDomainResult().getOrNull()
+
+    private fun KeyStoreEntryEntity.toDomainOrThrowIfLocked(): KeyStoreEntry? {
+        val result = toDomainResult()
+        val error = result.exceptionOrNull()
+        if (error is SensitiveDataLockedException) throw error
+        return result.getOrNull()
+    }
 
     private fun KeyStoreEntryEntity.toDomainResult(): Result<KeyStoreEntry> {
         return runCatching {

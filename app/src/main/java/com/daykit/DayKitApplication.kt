@@ -2,6 +2,7 @@ package com.daykit
 
 import android.app.Application
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -11,6 +12,7 @@ import com.daykit.core.data.AppPreferences
 import com.daykit.core.data.SecureSettingRepository
 import com.daykit.core.session.AppLockSessionManager
 import androidx.core.content.ContextCompat
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -99,19 +101,32 @@ class DayKitApplication : Application() {
             }.onFailure { error ->
                 Log.w(TAG, "Warm-up failed to open secure storage", error)
             }
-            // Recently deleted: drop anything past the 30-day window. Row deletes
-            // need no MSK, so this works before the user unlocks.
+            // Recently deleted: drop anything past the 30-day window, prune orphan vault blobs,
+            // and clean stale FileProvider share caches. None of these require the MSK.
             runCatching {
                 container.secureNoteRepository.purgeExpiredTrash()
                 container.keyStoreRepository.purgeExpiredTrash()
                 container.vaultFileRepository.purgeExpiredTrash()
+                container.vaultFileRepository.pruneOrphans()
                 container.notificationRepository.purgeExpired()
             }.onFailure { error ->
                 Log.w(TAG, "Could not purge Recently deleted", error)
             }
+            runCatching {
+                File(cacheDir, "editor-share").deleteRecursively()
+                File(cacheDir, "image-share").deleteRecursively()
+            }
         }
         applicationScope.launch {
             runCatching { container.installedAppProvider.loadLaunchableApps() }
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            com.daykit.core.designsystem.background.CustomWallpaper.evictCache()
+            com.daykit.core.designsystem.background.GeneratedArt.evictCache()
         }
     }
 

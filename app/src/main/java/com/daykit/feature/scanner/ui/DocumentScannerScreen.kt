@@ -41,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,26 +74,44 @@ fun DocumentScannerScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    var pendingPdf by remember { mutableStateOf<Uri?>(null) }
+    var pendingPdfUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var scannerStarting by remember { mutableStateOf(false) }
 
     fun message(text: String) {
         scope.launch { snackbar.showSnackbar(text) }
     }
 
+    fun cleanupTempPdf(source: Uri) {
+        runCatching {
+            if (source.scheme == "file") {
+                source.path?.let { java.io.File(it).delete() }
+            } else {
+                context.contentResolver.delete(source, null, null)
+            }
+        }
+    }
+
     val savePdfLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/pdf"),
     ) { destination ->
-        val source = pendingPdf
-        pendingPdf = null
-        if (destination == null || source == null) return@rememberLauncherForActivityResult
+        val source = pendingPdfUriString?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        pendingPdfUriString = null
+        if (source == null) return@rememberLauncherForActivityResult
+        if (destination == null) {
+            scope.launch(Dispatchers.IO) { cleanupTempPdf(source) }
+            return@rememberLauncherForActivityResult
+        }
         scope.launch {
             val saved = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openInputStream(source)?.use { input ->
-                        context.contentResolver.openOutputStream(destination, "w")?.use { output -> input.copyTo(output) }
-                            ?: error("Cannot create destination")
-                    } ?: error("Cannot read scan")
+                try {
+                    runCatching {
+                        context.contentResolver.openInputStream(source)?.use { input ->
+                            context.contentResolver.openOutputStream(destination, "w")?.use { output -> input.copyTo(output) }
+                                ?: error("Cannot create destination")
+                        } ?: error("Cannot read scan")
+                    }
+                } finally {
+                    cleanupTempPdf(source)
                 }
             }
             message(if (saved.isSuccess) "Scanned PDF saved" else "Couldn't save scanned PDF")
@@ -109,7 +128,7 @@ fun DocumentScannerScreen(
         if (uri == null) {
             message("No scanned document returned")
         } else {
-            pendingPdf = uri
+            pendingPdfUriString = uri.toString()
             container.sensitiveKeyManager.expectingActivityResult = true
             savePdfLauncher.launch("scan-${System.currentTimeMillis()}.pdf")
         }

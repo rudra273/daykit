@@ -40,6 +40,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
@@ -126,10 +129,24 @@ private fun EncryptedImagePreview(
         imageBitmap = null
         failed = false
         // Decrypt to RAM only — no plaintext is written to disk to view.
+        // Two-pass inSampleSize decode prevents OOM/RenderThread crashes on 50MP+ photos.
         val decoded = withContext(Dispatchers.IO) {
             runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 repository.openDecryptedStream(item.fileId)?.use { input ->
-                    BitmapFactory.decodeStream(input)?.asImageBitmap()
+                    BitmapFactory.decodeStream(input, null, bounds)
+                }
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                var sample = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 2048) {
+                    sample *= 2
+                }
+                repository.openDecryptedStream(item.fileId)?.use { input ->
+                    BitmapFactory.decodeStream(
+                        input,
+                        null,
+                        BitmapFactory.Options().apply { inSampleSize = sample },
+                    )?.asImageBitmap()
                 }
             }.getOrNull()
         }
@@ -177,8 +194,18 @@ private fun EncryptedVideoPreview(
         }
     }
 
-    DisposableEffect(player) {
-        onDispose { player.release() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(player, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                player.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            player.release()
+        }
     }
 
     AndroidView(

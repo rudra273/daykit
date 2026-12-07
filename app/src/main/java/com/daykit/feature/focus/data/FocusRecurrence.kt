@@ -70,6 +70,33 @@ object FocusRecurrence {
         return if (end > start.toLocalTime()) sameDay else sameDay.plusDays(1)
     }
 
+    /**
+     * If [now] falls inside an occurrence of this schedule (either one that started
+     * today or an overnight window that started yesterday), returns `(start, end)`.
+     * Otherwise returns null.
+     */
+    fun activeWindow(
+        now: LocalDateTime,
+        daysMask: Int,
+        startHour: Int,
+        startMinute: Int,
+        endHour: Int,
+        endMinute: Int,
+    ): Pair<LocalDateTime, LocalDateTime>? {
+        if (daysMask and EVERY_DAY_MASK == 0) return null
+        val startTime = LocalTime.of(startHour.coerceIn(0, 23), startMinute.coerceIn(0, 59))
+        for (offset in listOf(-1L, 0L)) {
+            val date = now.toLocalDate().plusDays(offset)
+            if (!includes(daysMask, date.dayOfWeek)) continue
+            val start = LocalDateTime.of(date, startTime)
+            val end = endFor(start, endHour.coerceIn(0, 23), endMinute.coerceIn(0, 59))
+            if (!now.isBefore(start) && now.isBefore(end)) {
+                return start to end
+            }
+        }
+        return null
+    }
+
     /** Formats a mask the way the schedule list shows it: "Mon–Fri", "Daily", "Mon, Thu". */
     fun describe(mask: Int): String {
         val days = daysOf(mask)

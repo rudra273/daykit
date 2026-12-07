@@ -17,7 +17,7 @@ object CardNumbers {
     /** Longest card number we accept (19 digits per ISO/IEC 7812). */
     const val MAX_LENGTH = 19
 
-    fun digitsOf(input: String): String = input.filter(Char::isDigit).take(MAX_LENGTH)
+    fun digitsOf(input: String): String = input.filter { it in '0'..'9' }.take(MAX_LENGTH)
 
     /** Order matters: RuPay's 60/65/353/356 ranges overlap Discover and JCB. */
     fun networkOf(number: String): CardNetwork {

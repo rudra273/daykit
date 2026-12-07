@@ -9,6 +9,8 @@ import java.util.UUID
 
 class ExpenseRepository(
     private val dao: ExpenseDao,
+    private val isBillDismissed: (monthKey: String, billId: String) -> Boolean = { _, _ -> false },
+    private val markBillDismissed: (monthKey: String, billId: String) -> Unit = { _, _ -> },
 ) {
     fun observeMonth(monthKey: String): Flow<ExpenseMonthSummary> {
         return combine(
@@ -57,7 +59,7 @@ class ExpenseRepository(
             )
         }
         dao.getActiveBillsForMonth(monthKey).forEach { bill ->
-            if (dao.getBillOccurrence(monthKey, bill.billId) == null) {
+            if (!isBillDismissed(monthKey, bill.billId) && dao.getBillOccurrence(monthKey, bill.billId) == null) {
                 dao.upsertEntry(bill.toOccurrence(monthKey, bill.amountForMonth(monthKey), now))
             }
         }
@@ -143,7 +145,11 @@ class ExpenseRepository(
     }
 
     suspend fun deleteEntry(entryId: String) {
+        val existing = dao.getEntry(entryId)
         dao.deleteEntry(entryId)
+        if (existing?.sourceBillId != null) {
+            markBillDismissed(existing.monthKey, existing.sourceBillId)
+        }
     }
 
     suspend fun updateEntry(entryId: String, title: String, category: String, amountMinor: Long, note: String, expenseDate: String) {
@@ -151,13 +157,25 @@ class ExpenseRepository(
         require(amountMinor > 0L) { "Amount must be greater than zero" }
         val parsedDate = LocalDate.parse(expenseDate)
         val existing = dao.getEntry(entryId) ?: return
-        ensureMonth(YearMonth.from(parsedDate).toString())
+        val newMonthKey = YearMonth.from(parsedDate).toString()
+        ensureMonth(newMonthKey)
+        // Moving a monthly-bill occurrence into a month that already has an occurrence
+        // for the same bill would violate UNIQUE(monthKey, sourceBillId); detach it into
+        // a standalone one-time entry instead of crashing.
+        val collides = existing.sourceBillId != null &&
+            newMonthKey != existing.monthKey &&
+            dao.getBillOccurrence(newMonthKey, existing.sourceBillId) != null
+        if (existing.sourceBillId != null && newMonthKey != existing.monthKey) {
+            markBillDismissed(existing.monthKey, existing.sourceBillId)
+        }
         dao.upsertEntry(
             existing.copy(
-                monthKey = YearMonth.from(parsedDate).toString(),
+                monthKey = newMonthKey,
                 title = title.trim(),
                 category = category.trim().ifBlank { "General" },
                 amountMinor = amountMinor,
+                kind = if (collides) "one_time" else existing.kind,
+                sourceBillId = if (collides) null else existing.sourceBillId,
                 expenseDate = parsedDate.toString(),
                 note = note.trim(),
                 updatedAtMillis = System.currentTimeMillis(),
@@ -242,12 +260,11 @@ class ExpenseRepository(
      * `expense_months` is exempt: its primary key already *is* `monthKey`.
      */
     suspend fun importRecords(record: ExpenseBackupRecord) {
-        record.months.forEach { dao.upsertMonth(it) }
-        record.bills.forEach { bill ->
-            val existing = dao.getBill(bill.billId)
-            dao.upsertBill(
+        dao.importAllAtomically(
+            months = record.months,
+            bills = record.bills.map { bill ->
                 MonthlyBillEntity(
-                    id = existing?.id ?: 0,
+                    id = 0,
                     billId = bill.billId,
                     title = bill.title,
                     category = bill.category,
@@ -258,18 +275,11 @@ class ExpenseRepository(
                     dueDay = bill.dueDay,
                     createdAtMillis = bill.createdAtMillis,
                     updatedAtMillis = bill.updatedAtMillis,
-                ),
-            )
-        }
-        record.billAmounts.forEach { change ->
-            // Uses INSERT OR REPLACE against the unique (billId, effectiveMonthKey)
-            // index, so this one already replaces in place.
-            dao.upsertBillAmount(change.toEntity())
-        }
-        record.entries.forEach { entry ->
-            val existing = dao.getEntry(entry.entryId)
-            dao.upsertEntry(entry.toEntity().copy(id = existing?.id ?: 0))
-        }
+                )
+            },
+            billAmounts = record.billAmounts.map { it.toEntity() },
+            entries = record.entries.map { it.toEntity() },
+        )
     }
 
     private suspend fun MonthlyBillEntity.amountForMonth(monthKey: String): Long {

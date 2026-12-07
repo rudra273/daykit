@@ -39,8 +39,13 @@ object CustomWallpaper {
     val revision: StateFlow<Long> = _revision
 
     /** The last loaded image, so new activities/windows don't decode it again. */
+    @Volatile
     private var cache: Pair<CacheKey, PageBackground.Image>? = null
     private data class CacheKey(val modified: Long, val solid: Color, val scrim: Color)
+
+    fun evictCache() {
+        cache = null
+    }
 
     fun exists(context: Context): Boolean = file(context).isFile
 
@@ -105,9 +110,16 @@ object CustomWallpaper {
 
     private suspend fun decode(photo: File, solid: Color, scrim: Color): PageBackground.Image? =
         withContext(Dispatchers.Default) {
-            val decoded = BitmapFactory.decodeFile(photo.path) ?: return@withContext null
-            val sharp = decoded.copy(Bitmap.Config.ARGB_8888, true)
-            decoded.recycle()
+            val opts = BitmapFactory.Options().apply {
+                inMutable = true
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = BitmapFactory.decodeFile(photo.path, opts) ?: return@withContext null
+            val sharp = if (decoded.isMutable && decoded.config == Bitmap.Config.ARGB_8888) {
+                decoded
+            } else {
+                decoded.copy(Bitmap.Config.ARGB_8888, true).also { decoded.recycle() }
+            }
             Frosting.toImageBackground(sharp, solid, scrim)
         }
 }

@@ -19,6 +19,9 @@ interface HabitDao {
     @Query("SELECT * FROM habit_logs ORDER BY createdAtMillis ASC")
     suspend fun getAllLogs(): List<HabitLogEntity>
 
+    @Query("SELECT * FROM habit_logs WHERE date = :date ORDER BY createdAtMillis ASC")
+    suspend fun getLogsForDate(date: String): List<HabitLogEntity>
+
     @Query("SELECT * FROM habits WHERE habitId = :habitId LIMIT 1")
     suspend fun getHabit(habitId: String): HabitEntity?
 

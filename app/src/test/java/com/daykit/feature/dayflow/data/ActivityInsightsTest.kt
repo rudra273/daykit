@@ -208,6 +208,21 @@ class ActivityInsightsTest {
         assertFalse(gym.enabled)
     }
 
+    @Test
+    fun formatNumberUsesDotDecimalInCommaLocalesAndGuardsNonFiniteValues() {
+        val original = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.GERMANY)
+            assertEquals("7.5", ActivityInsights.formatNumber(7.5))
+            assertEquals("7", ActivityInsights.formatNumber(7.0))
+            assertEquals("0", ActivityInsights.formatNumber(Double.NaN))
+            assertEquals("0", ActivityInsights.formatNumber(Double.POSITIVE_INFINITY))
+            assertEquals("0", ActivityInsights.formatNumber(Double.NEGATIVE_INFINITY))
+        } finally {
+            java.util.Locale.setDefault(original)
+        }
+    }
+
     private fun periodLog(date: String) = DayflowActivityLogEntity(
         id = "p_$date",
         activityId = ActivityCatalog.ID_PERIOD,

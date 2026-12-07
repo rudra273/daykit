@@ -2,6 +2,7 @@ package com.daykit.feature.dayflow.data
 
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -129,11 +130,12 @@ object ActivityInsights {
     }
 
     fun formatNumber(value: Double): String {
+        if (!value.isFinite()) return "0"
         val rounded = value.roundToLong()
         return if (abs(value - rounded.toDouble()) < 0.005) {
             rounded.toString()
         } else {
-            "%.1f".format(value)
+            String.format(Locale.US, "%.1f", value)
         }
     }
 

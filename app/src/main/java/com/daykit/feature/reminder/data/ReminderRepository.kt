@@ -149,8 +149,15 @@ class ReminderRepository(
         dao.getAllReminders().map { it.toDomain() }
     }
 
-    /** Merge missing reminders only; restoring an older backup never rolls back current edits/completions. */
-    suspend fun importFromBackup(reminders: List<Reminder>) = mutex.withLock {
+    suspend fun exportOccurrencesForBackup(): List<ReminderOccurrenceEntity> = mutex.withLock {
+        dao.getAllOccurrences()
+    }
+
+    /** Merge missing reminders and occurrence history; never rolls back newer local edits. */
+    suspend fun importFromBackup(
+        reminders: List<Reminder>,
+        occurrences: List<ReminderOccurrenceEntity> = emptyList(),
+    ) = mutex.withLock {
         reminders.forEach { reminder ->
             require(runCatching { UUID.fromString(reminder.reminderId).toString() == reminder.reminderId }.getOrDefault(false)) { "Invalid reminder ID" }
             require(reminder.title.isNotBlank() && reminder.title.length <= 80) { "Invalid reminder title" }
@@ -162,6 +169,11 @@ class ReminderRepository(
         require(reminders.map { it.reminderId }.distinct().size == reminders.size) { "Duplicate reminder IDs" }
         val missing = reminders.filter { dao.getReminder(it.reminderId) == null }
         dao.upsertReminders(missing.map { it.toEntity() })
+        occurrences.forEach { occ ->
+            if (dao.getOccurrence(occ.reminderId, occ.occurrenceMillis) == null) {
+                dao.upsertOccurrence(occ.copy(id = 0))
+            }
+        }
         missing.forEach { onChanged(it.reminderId, it) }
     }
 
@@ -172,9 +184,19 @@ class ReminderRepository(
     }
 }
 
-fun ReminderEntity.toDomain() = Reminder(reminderId, title, scheduledAtMillis, completed, acknowledgedAtMillis,
-    createdAtMillis, updatedAtMillis, recurrenceRule?.let(ReminderRecurrence::decode), pendingOccurrenceMillis,
-    paused, snoozedUntilMillis)
+fun ReminderEntity.toDomain() = Reminder(
+    reminderId = reminderId,
+    title = title,
+    scheduledAtMillis = scheduledAtMillis,
+    completed = completed,
+    acknowledgedAtMillis = acknowledgedAtMillis,
+    createdAtMillis = createdAtMillis,
+    updatedAtMillis = updatedAtMillis,
+    recurrence = recurrenceRule?.let { runCatching { ReminderRecurrence.decode(it) }.getOrNull() },
+    pendingOccurrenceMillis = pendingOccurrenceMillis,
+    paused = paused,
+    snoozedUntilMillis = snoozedUntilMillis,
+)
 
 fun Reminder.toEntity() = ReminderEntity(reminderId = reminderId, title = title, scheduledAtMillis = scheduledAtMillis,
     completed = completed, acknowledgedAtMillis = acknowledgedAtMillis, createdAtMillis = createdAtMillis,

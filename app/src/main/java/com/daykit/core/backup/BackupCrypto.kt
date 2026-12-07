@@ -15,10 +15,11 @@ class BackupCrypto(
         val salt = ByteArray(SALT_BYTES).also(secureRandom::nextBytes)
         val iv = ByteArray(IV_BYTES).also(secureRandom::nextBytes)
         val key = passwordHasher.deriveKey(password, salt, KDF_CONTEXT)
+        val plaintextBytes = payload.toString().toByteArray(Charsets.UTF_8)
         return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, KEY_ALGORITHM), GCMParameterSpec(GCM_TAG_BITS, iv))
-            val ciphertext = cipher.doFinal(payload.toString().toByteArray(Charsets.UTF_8))
+            val ciphertext = cipher.doFinal(plaintextBytes)
             JSONObject()
                 .put("formatVersion", FORMAT_VERSION)
                 .put("cipher", CIPHER_NAME)
@@ -27,6 +28,7 @@ class BackupCrypto(
                 .put("iv", iv.base64())
                 .put("ciphertext", ciphertext.base64())
         } finally {
+            plaintextBytes.fill(0)
             key.fill(0)
             password.fill('\u0000')
         }
@@ -37,9 +39,13 @@ class BackupCrypto(
         // is refused. The cipher/KDF checks stay exact — those name the algorithm
         // we are about to run, not a version we can degrade across.
         val envelopeVersion = envelope.getInt("formatVersion")
-        require(envelopeVersion <= FORMAT_VERSION) {
-            "This backup was made by a newer version of DayKit (format v$envelopeVersion, " +
-                "this version reads v$FORMAT_VERSION). Update the app to restore it."
+        require(envelopeVersion in 1..FORMAT_VERSION) {
+            if (envelopeVersion > FORMAT_VERSION) {
+                "This backup was made by a newer version of DayKit (format v$envelopeVersion, " +
+                    "this version reads v$FORMAT_VERSION). Update the app to restore it."
+            } else {
+                "Invalid backup format version"
+            }
         }
         require(envelope.getString("cipher") == CIPHER_NAME) { "Unsupported backup cipher" }
         require(envelope.getString("kdf") == KDF_NAME) { "Unsupported backup KDF" }
@@ -47,12 +53,18 @@ class BackupCrypto(
         val salt = envelope.getString("kdfSalt").decodeBase64()
         val iv = envelope.getString("iv").decodeBase64()
         val ciphertext = envelope.getString("ciphertext").decodeBase64()
+        require(salt.size == SALT_BYTES) { "Invalid backup salt length" }
+        require(iv.size == IV_BYTES) { "Invalid backup IV length" }
+        require(ciphertext.size >= GCM_TAG_BITS / 8) { "Invalid backup ciphertext" }
         val key = passwordHasher.deriveKey(password, salt, KDF_CONTEXT)
+        var plaintext: ByteArray? = null
         return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, KEY_ALGORITHM), GCMParameterSpec(GCM_TAG_BITS, iv))
-            JSONObject(cipher.doFinal(ciphertext).toString(Charsets.UTF_8))
+            plaintext = cipher.doFinal(ciphertext)
+            JSONObject(plaintext.toString(Charsets.UTF_8))
         } finally {
+            plaintext?.fill(0)
             key.fill(0)
             password.fill('\u0000')
         }

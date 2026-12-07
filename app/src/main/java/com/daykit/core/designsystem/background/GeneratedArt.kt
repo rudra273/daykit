@@ -32,8 +32,13 @@ internal object GeneratedArt {
     /** Longest edge rendered; matches the photo limit. */
     private const val MAX_EDGE = 2400
 
+    @Volatile
     private var cache: Pair<Key, PageBackground.Image>? = null
     private data class Key(val kind: PageBackgroundKind, val dark: Boolean, val width: Int, val height: Int)
+
+    fun evictCache() {
+        cache = null
+    }
 
     fun isGenerated(kind: PageBackgroundKind) =
         kind == PageBackgroundKind.Waves || kind == PageBackgroundKind.Orbit || kind == PageBackgroundKind.Contour

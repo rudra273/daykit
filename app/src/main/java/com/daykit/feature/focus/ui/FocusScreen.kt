@@ -47,6 +47,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -95,6 +96,7 @@ import com.daykit.feature.focus.data.FocusUnlockStyle
 import com.daykit.feature.focus.data.FocusUsageTracker
 import com.daykit.feature.focus.service.FocusNotifier
 import com.daykit.feature.focus.service.FocusScheduleScheduler
+import com.daykit.feature.settings.ui.rememberPinGatedChange
 import com.daykit.feature.widget.updateDayflowWidgets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -235,8 +237,10 @@ private fun FocusHome(
     initialTab: FocusTab = FocusTab.Apps,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val errors = rememberErrorReporter()
     val haptics = LocalHapticFeedback.current
+    val essentialPackages = remember(context) { FocusEssentialPackages.resolveEssentialPackages(context) }
 
     val focusBlocks by container.focusRepository
         .observeFocusBlocks()
@@ -272,15 +276,21 @@ private fun FocusHome(
         mutableStateOf(AppLockPermissionChecker.canScheduleExactAlarms(context))
     }
     val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasUsageAccess = AppLockPermissionChecker.hasUsageAccess(context)
                 canScheduleExact = AppLockPermissionChecker.canScheduleExactAlarms(context)
-                todayUsage = container.focusAppLimitRepository.getTodayUsageMap()
+                scope.launch {
+                    todayUsage = withContext(Dispatchers.IO) {
+                        runCatching { container.focusAppLimitRepository.getTodayUsageMap() }
+                            .getOrDefault(todayUsage)
+                    }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // Ticks only to re-render countdowns; expiry itself is pushed by the
@@ -289,11 +299,18 @@ private fun FocusHome(
     var armed by remember { mutableStateOf<List<ArmedSchedule>>(emptyList()) }
     var trackedRunningId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
+        var tickCount = 0
         while (true) {
             val now = System.currentTimeMillis()
             nowMillis = now
             armed = container.focusScheduleRepository.armedSchedules()
-            todayUsage = container.focusAppLimitRepository.getTodayUsageMap()
+            if (tickCount % 5 == 0) {
+                todayUsage = withContext(Dispatchers.IO) {
+                    runCatching { container.focusAppLimitRepository.getTodayUsageMap() }
+                        .getOrDefault(todayUsage)
+                }
+            }
+            tickCount++
             val prevActive = pomodoroSessions.firstOrNull { it.id == trackedRunningId }
             val live = container.dayflowRepository.currentSession()
             if (live != null) {
@@ -354,6 +371,27 @@ private fun FocusHome(
     val appsByPackage = remember(installedApps) {
         installedApps.orEmpty().associateBy { it.packageName }
     }
+    val blockableApps = remember(installedApps, essentialPackages) {
+        installedApps?.filterNot { it.packageName in essentialPackages }
+    }
+    val endEarlyPinGate = rememberPinGatedChange<ArmedSchedule>(
+        container = container,
+        title = "End routine early?",
+        message = { session ->
+            val name = session.label.ifBlank { "this routine" }
+            "Confirm your credential to end $name before its scheduled time."
+        },
+        apply = { session ->
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            errors.launchGuarded("Couldn't end the routine.") {
+                container.focusScheduleRepository.endSessionEarly(
+                    scheduleId = session.scheduleId,
+                    startMillis = session.startMillis,
+                )
+                armed = container.focusScheduleRepository.armedSchedules()
+            }
+        },
+    )
     val lockedPackages = remember(focusBlocks) { focusBlocks.map { it.packageName }.toSet() }
     val groupsById = remember(groups) { groups.associateBy { it.groupId } }
     val activeScheduleIds = remember(activeSessions) { activeSessions.map { it.scheduleId }.toSet() }
@@ -495,14 +533,7 @@ private fun FocusHome(
                                 shortVideoActiveCount = shortVideoState.activeCount,
                                 onOpenShorts = { selectedTab = FocusTab.Shorts },
                                 onEndEarly = { session ->
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    errors.launchGuarded("Couldn't end the routine.") {
-                                        container.focusScheduleRepository.endSessionEarly(
-                                            scheduleId = session.scheduleId,
-                                            startMillis = session.startMillis,
-                                        )
-                                        armed = container.focusScheduleRepository.armedSchedules()
-                                    }
+                                    endEarlyPinGate.request(session, true)
                                 },
                             )
                         }
@@ -653,17 +684,32 @@ private fun FocusHome(
                             }
                         } else {
                             items(schedules, key = { "schedule-${it.scheduleId}" }) { schedule ->
+                                val isLive = schedule.scheduleId in activeScheduleIds
+                                val isLiveStrict = isLive && schedule.strict
                                 RoutineCard(
                                     schedule = schedule,
                                     group = groupsById[schedule.groupId],
-                                    isLive = schedule.scheduleId in activeScheduleIds,
+                                    isLive = isLive,
                                     nowMillis = nowMillis,
                                     onToggle = { enabled ->
+                                        if (isLiveStrict && !enabled) {
+                                            errors.show("Strict routines can't be turned off while active.")
+                                            return@RoutineCard
+                                        }
                                         errors.launchGuarded("Couldn't update the routine.") {
                                             container.focusScheduleRepository.setEnabled(schedule.scheduleId, enabled)
+                                            if (!enabled) {
+                                                FocusScheduleScheduler(context).cancelById(schedule.scheduleId)
+                                            }
                                         }
                                     },
-                                    onEdit = { onEdit(FocusEditor.Schedule(schedule)) },
+                                    onEdit = {
+                                        if (isLiveStrict) {
+                                            errors.show("Strict routines can't be edited while active.")
+                                        } else {
+                                            onEdit(FocusEditor.Schedule(schedule))
+                                        }
+                                    },
                                 )
                             }
                         }
@@ -684,7 +730,13 @@ private fun FocusHome(
                         item(key = "sets-card") {
                             AppSetsCard(
                                 groups = groups,
-                                onEditSet = { onEdit(FocusEditor.Group(it)) },
+                                onEditSet = { group ->
+                                    if (container.focusScheduleRepository.hasLiveStrictWindowForGroup(group.groupId)) {
+                                        errors.show("App sets used by a live strict routine can't be edited until it ends.")
+                                    } else {
+                                        onEdit(FocusEditor.Group(group))
+                                    }
+                                },
                                 onLockSet = { groupToBlock = it },
                                 onNewSet = { onEdit(FocusEditor.Group(null)) },
                             )
@@ -716,6 +768,11 @@ private fun FocusHome(
                                 context.startActivity(FocusModeActivity.intent(context))
                             },
                             onStartWork = {
+                                if (minimalModeEnabled && !AppLockPermissionChecker.hasUsageAccess(context)) {
+                                    hasUsageAccess = false
+                                    errors.show("Grant Usage Access first so Minimal Focus can guard distracting apps.")
+                                    return@pomodoroTabItems
+                                }
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 val plannedMillis = if (selectedDurationMinutes <= 0) 0L else selectedDurationMinutes * 60_000L
                                 errors.launchGuarded("Couldn't start focus session.") {
@@ -732,7 +789,7 @@ private fun FocusHome(
                                             durationMillis = plannedMillis,
                                         )
                                         onMonitorNeeded()
-                                        context.startActivity(FocusModeActivity.intent(context))
+                                        runCatching { context.startActivity(FocusModeActivity.intent(context)) }
                                     }
                                     updateDayflowWidgets(context)
                                 }
@@ -795,7 +852,7 @@ private fun FocusHome(
     if (lockPickerOpen) {
         FocusAppPickerSheet(
             title = "Lock what?",
-            apps = installedApps,
+            apps = blockableApps,
             blockedPackages = lockedPackages,
             weeklyUsage = weeklyUsage,
             sets = groups,
@@ -848,7 +905,7 @@ private fun FocusHome(
         val existingLimitPackages = remember(appLimits) { appLimits.map { it.packageName }.toSet() }
         FocusAppPickerSheet(
             title = "Limit which app?",
-            apps = installedApps,
+            apps = blockableApps,
             blockedPackages = existingLimitPackages,
             weeklyUsage = weeklyUsage,
             onSelect = { app ->
@@ -1595,10 +1652,11 @@ private fun FocusGroupEditorHost(
 ) {
     val context = LocalContext.current
     val errors = rememberErrorReporter()
+    val essentialPackages = remember(context) { FocusEssentialPackages.resolveEssentialPackages(context) }
     var installedApps by remember { mutableStateOf<List<InstalledApp>?>(null) }
     LaunchedEffect(Unit) {
         installedApps = container.installedAppProvider.loadLaunchableApps()
-            .filterNot { it.packageName == context.packageName }
+            .filterNot { it.packageName == context.packageName || it.packageName in essentialPackages }
         container.focusModeStore.ensureDefaultAllowedPackages(
             FocusEssentialPackages.defaultStarterAllowedPackages(context),
         )
@@ -1626,6 +1684,25 @@ private fun FocusGroupEditorHost(
                 onDone()
             }
         },
+        onDelete = existing?.let { group ->
+            {
+                if (container.focusScheduleRepository.hasLiveStrictWindowForGroup(group.groupId)) {
+                    errors.show("This set is used by a live strict routine and can't be deleted right now.")
+                } else {
+                    errors.launchGuarded("Couldn't delete the app set.") {
+                        val scheduler = FocusScheduleScheduler(context)
+                        container.focusScheduleRepository.armedSchedules()
+                            .filter { it.groupId == group.groupId }
+                            .forEach { scheduler.cancelById(it.scheduleId) }
+                        container.focusScheduleRepository.deleteSchedulesForGroup(group.groupId)
+                        container.focusGroupRepository.deleteGroup(group.groupId)
+                        val armed = container.focusScheduleRepository.reproject()
+                        scheduler.arm(armed)
+                        onDone()
+                    }
+                }
+            }
+        },
         onDismiss = onDone,
     )
 }
@@ -1651,6 +1728,9 @@ private fun FocusScheduleEditorHost(
         onCreateSet = { callback -> onSetCreated = callback },
         onSave = { draft ->
             errors.launchGuarded("Couldn't save the routine.") {
+                val scheduler = FocusScheduleScheduler(context)
+                existing?.scheduleId?.let { scheduler.cancelById(it) }
+                val savedEnabled = existing?.enabled ?: true
                 container.focusScheduleRepository.saveSchedule(
                     scheduleId = existing?.scheduleId,
                     groupId = draft.groupId,
@@ -1661,11 +1741,28 @@ private fun FocusScheduleEditorHost(
                     endMinute = draft.endMinute,
                     daysMask = draft.daysMask,
                     strict = draft.strict,
+                    enabled = savedEnabled,
                 )
                 val armed = container.focusScheduleRepository.reproject()
-                FocusScheduleScheduler(context).arm(armed)
-                onMonitorNeeded()
+                scheduler.arm(armed)
+                if (savedEnabled) onMonitorNeeded()
                 onDone()
+            }
+        },
+        onDelete = existing?.let { schedule ->
+            {
+                if (container.focusScheduleRepository.hasLiveStrictWindow(schedule.scheduleId)) {
+                    errors.show("Strict routines can't be deleted while active.")
+                } else {
+                    errors.launchGuarded("Couldn't delete the routine.") {
+                        val scheduler = FocusScheduleScheduler(context)
+                        scheduler.cancelById(schedule.scheduleId)
+                        container.focusScheduleRepository.deleteSchedule(schedule.scheduleId)
+                        val armed = container.focusScheduleRepository.reproject()
+                        scheduler.arm(armed)
+                        onDone()
+                    }
+                }
             }
         },
         onDismiss = onDone,

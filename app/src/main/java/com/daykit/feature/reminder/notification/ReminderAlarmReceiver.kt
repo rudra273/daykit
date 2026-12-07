@@ -3,9 +3,11 @@ package com.daykit.feature.reminder.notification
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import com.daykit.DayKitApplication
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
@@ -19,12 +21,13 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
         if (reminderId.isBlank()) return
 
         val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val repository = (context.applicationContext as DayKitApplication)
                     .container.reminderRepository
+                var fired: com.daykit.feature.reminder.data.Reminder? = null
                 val show: (com.daykit.feature.reminder.data.Reminder) -> Unit = { reminder ->
-                    ReminderNotifier.show(context, reminder.reminderId, reminder.title, reminder.scheduledAtMillis)
+                    fired = reminder
                 }
                 if (intent.action == ACTION_SNOOZE_FIRE) {
                     val snoozedUntil = intent.getLongExtra(EXTRA_SNOOZED_UNTIL, Long.MIN_VALUE)
@@ -32,6 +35,16 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                 } else {
                     repository.fireDue(reminderId, show)
                 }
+                fired?.let { reminder ->
+                    ReminderNotifier.showAndRecord(
+                        context = context,
+                        reminderId = reminder.reminderId,
+                        title = reminder.title,
+                        occurrenceMillis = reminder.scheduledAtMillis,
+                    )
+                }
+            } catch (error: Exception) {
+                Log.w("ReminderAlarm", "Could not fire reminder $reminderId", error)
             } finally {
                 pendingResult.finish()
             }

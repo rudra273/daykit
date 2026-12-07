@@ -6,6 +6,9 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Base64
 import androidx.core.content.edit
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -46,6 +49,10 @@ class SensitiveKeyManager(
     private val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
     private val keyCache = SessionKeyCache()
+    private val _unlockedFlow = MutableStateFlow(false)
+
+    /** Reactive unlock state so sensitive repositories clear decrypted UI immediately on lock. */
+    val unlockedFlow: StateFlow<Boolean> = _unlockedFlow.asStateFlow()
 
     /** Set while DayKit expects a result from an external activity. */
     @Volatile
@@ -76,7 +83,9 @@ class SensitiveKeyManager(
         val msk = ByteArray(MSK_BYTES).also(secureRandom::nextBytes)
         try {
             persistWrapped(pin, msk)
-            keyCache.install(msk, generation)
+            if (keyCache.install(msk, generation)) {
+                _unlockedFlow.value = true
+            }
         } finally {
             msk.fill(0)
         }
@@ -96,7 +105,9 @@ class SensitiveKeyManager(
                 // Best effort: a failed upgrade leaves the working v1 wrap in place.
                 runCatching { persistWrapped(pin, msk) }
             }
-            return keyCache.install(msk, generation)
+            val installed = keyCache.install(msk, generation)
+            if (installed) _unlockedFlow.value = true
+            return installed
         } finally {
             msk.fill(0)
         }
@@ -108,7 +119,9 @@ class SensitiveKeyManager(
     /** Installs an MSK recovered by a successful biometric CryptoObject operation. */
     fun unlockWithMasterKey(msk: ByteArray, expectedGeneration: Long): Boolean {
         if (msk.size != MSK_BYTES) return false
-        return keyCache.install(msk, expectedGeneration)
+        val installed = keyCache.install(msk, expectedGeneration)
+        if (installed) _unlockedFlow.value = true
+        return installed
     }
 
     /** Defers activity-result work until a fresh unlock has restored the MSK. */
@@ -147,7 +160,9 @@ class SensitiveKeyManager(
         val msk = unwrap(oldPin) ?: return false
         try {
             persistWrapped(newPin, msk)
-            keyCache.install(msk, generation)
+            if (keyCache.install(msk, generation)) {
+                _unlockedFlow.value = true
+            }
             return true
         } finally {
             msk.fill(0)
@@ -200,6 +215,7 @@ class SensitiveKeyManager(
         mainHandler.removeCallbacks(lockAfterGrace)
         backgroundDeadline.clear()
         keyCache.clear()
+        _unlockedFlow.value = false
     }
 
     /**
@@ -210,7 +226,7 @@ class SensitiveKeyManager(
     fun clearAll() {
         lock()
         discardPendingUnlockActions()
-        prefs.edit { clear() }
+        prefs.edit(commit = true) { clear() }
     }
 
     /** Unwraps the stored MSK with [pin], or null when the PIN is wrong. Caller zeroes it. */

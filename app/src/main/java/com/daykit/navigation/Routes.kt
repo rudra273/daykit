@@ -69,6 +69,19 @@ object Routes {
     const val SETTINGS_APPEARANCE = "settings/appearance"
     const val SETTINGS_ABOUT = "settings/about"
     const val SETTINGS_PRIVACY = "settings/privacy"
+
+    /** Every valid route registered in [DayKitNavHost]. Used to validate deep-links from persisted rows. */
+    val ALL_VALID: Set<String> = setOf(
+        HOME, TODAY, CUSTOM_TAB, SETTINGS,
+        TOOL_APPLOCK, TOOL_KEYSTORE, TOOL_NOTES, TOOL_FILEVAULT,
+        TOOL_FOCUS, TOOL_FOCUS_TIMER, TOOL_DAYFLOW, TOOL_HABITS,
+        TOOL_REMINDERS, TOOL_EXPENSES, TOOL_EDITOR, TOOL_IMAGE,
+        TOOL_SCANNER, TOOL_DNS, TOOL_EVENTLIGHT, TOOL_DEVICE_MANAGER,
+        TOOL_CANVAS, TOOL_NOTIFICATIONS,
+        SETTINGS_SECURITY, SETTINGS_GENERAL, SETTINGS_HOME_LAYOUT,
+        SETTINGS_NOTIFICATIONS, SETTINGS_DATA, SETTINGS_BACKUP,
+        SETTINGS_APPEARANCE, SETTINGS_ABOUT, SETTINGS_PRIVACY,
+    )
 }
 
 /** The four bottom-navigation destinations. */

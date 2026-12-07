@@ -139,4 +139,21 @@ class FocusUsageTrackerTest {
         )
         assertEquals(200L, totals["a"])
     }
+
+    @Test
+    fun `screen off closes open sessions and stray pause after another app is ignored`() {
+        val totals = FocusUsageTracker.foregroundMillisByPackage(
+            listOf(
+                resumed("a", 100),
+                ForegroundTransition("android", null, 350, ForegroundTransition.Kind.Shutdown),
+                ForegroundTransition("android", null, 600, ForegroundTransition.Kind.ScreenInteractive),
+                // Stray pause for another package much later must NOT credit from window start (0..900).
+                paused("b", 900),
+            ),
+            startMillis = 0,
+            endMillis = 1_000,
+        )
+        assertEquals(250L, totals["a"])
+        assertEquals(null, totals["b"])
+    }
 }

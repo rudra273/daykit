@@ -178,6 +178,7 @@ fun DailyWeatherWidgetShowcase(
         isPreviewOverride -> WeatherApiClient.intensityToVisualKind(intensity)
         else -> snapshot.visualKind
     }
+    val latestActiveKind by androidx.compose.runtime.rememberUpdatedState(activeKind)
 
     fun applyLiveSnapshot(live: WeatherSnapshot) {
         snapshot = live
@@ -263,7 +264,7 @@ fun DailyWeatherWidgetShowcase(
             withFrameNanos { now ->
                 if (lastNanos != 0L) {
                     val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
-                    physics.step(dt, intensity = intensity, windStrength = windStrength, kind = activeKind)
+                    physics.step(dt, intensity = intensity, windStrength = windStrength, kind = latestActiveKind)
                 }
                 lastNanos = now
                 frameTick = now
@@ -553,7 +554,6 @@ fun DailyWeatherWidgetShowcase(
                 onValueChange = {
                     windStrength = it
                     isPreviewOverride = true
-                    WeatherPrefs.saveManualPreview(context, intensity, it)
                 },
                 valueLabel = "${(windStrength * 100).roundToInt()}%",
                 modifier = Modifier.weight(1f),
@@ -565,7 +565,6 @@ fun DailyWeatherWidgetShowcase(
                     intensity = it
                     previewKindOverride = null
                     isPreviewOverride = true
-                    WeatherPrefs.saveManualPreview(context, it, windStrength)
                 },
                 valueLabel = displayCondition,
                 modifier = Modifier.weight(1f),
@@ -655,11 +654,12 @@ private fun CitySearchSheet(
     onSelectCity: (CitySearchResult) -> Unit,
 ) {
     var query by remember { mutableStateOf(initialQuery) }
+    var hasUserEdited by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<CitySearchResult>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
 
-    LaunchedEffect(query) {
-        if (query.trim().length < 2) {
+    LaunchedEffect(query, hasUserEdited) {
+        if (!hasUserEdited || query.trim().length < 2) {
             results = emptyList()
             searching = false
             return@LaunchedEffect
@@ -684,7 +684,10 @@ private fun CitySearchSheet(
             )
             AppSearchBar(
                 query = query,
-                onQueryChange = { query = it },
+                onQueryChange = {
+                    hasUserEdited = true
+                    query = it
+                },
                 placeholder = "Search city (e.g. Bengaluru, London)",
             )
             if (searching) {
@@ -696,7 +699,7 @@ private fun CitySearchSheet(
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
                 }
-            } else if (results.isEmpty() && query.trim().length >= 2) {
+            } else if (hasUserEdited && results.isEmpty() && query.trim().length >= 2) {
                 Text(
                     text = "No matching cities found",
                     style = MaterialTheme.typography.bodyMedium,
@@ -858,6 +861,7 @@ internal fun CanvasControlSlider(
     valueLabel: String,
     modifier: Modifier = Modifier,
 ) {
+    val latestOnValueChange by androidx.compose.runtime.rememberUpdatedState(onValueChange)
     val shape = RoundedCornerShape(16.dp)
     BoxWithConstraints(
         modifier = modifier
@@ -871,15 +875,15 @@ internal fun CanvasControlSlider(
             }
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
-                    val fraction = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                    onValueChange(fraction)
+                    val fraction = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    latestOnValueChange(fraction)
                 }
             }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures { change, _ ->
                     change.consume()
-                    val fraction = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                    onValueChange(fraction)
+                    val fraction = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    latestOnValueChange(fraction)
                 }
             },
     ) {

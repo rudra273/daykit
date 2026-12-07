@@ -1143,8 +1143,14 @@ private fun BillFormSheet(
     var name by remember { mutableStateOf(bill?.title ?: "") }
     var category by remember { mutableStateOf(bill?.category ?: "Bills") }
     var dueDay by remember { mutableStateOf(bill?.dueDay ?: LocalDate.now().dayOfMonth) }
-    var startMonth by remember { mutableStateOf(bill?.startMonthKey?.let(YearMonth::parse) ?: defaultMonth) }
-    var endMonth by remember { mutableStateOf(bill?.endMonthKey?.let(YearMonth::parse)) }
+    var startMonth by remember {
+        mutableStateOf(
+            bill?.startMonthKey?.let { runCatching { YearMonth.parse(it) }.getOrNull() } ?: defaultMonth,
+        )
+    }
+    var endMonth by remember {
+        mutableStateOf(bill?.endMonthKey?.let { runCatching { YearMonth.parse(it) }.getOrNull() })
+    }
     var amountFrom by remember { mutableStateOf(defaultMonth) }
     var dueDayOpen by remember { mutableStateOf(false) }
     val amountMinor = amount.toMinorOrNull()
@@ -1463,18 +1469,27 @@ private fun categoryStyle(category: String): Pair<Color, ImageVector> {
 }
 
 private fun String.cleanAmountInput(): String {
-    val filtered = filter { it.isDigit() || it == '.' }
-    val firstDot = filtered.indexOf('.')
+    val normalized = map { if (it == ',') '.' else it }
+        .filter { it in '0'..'9' || it == '.' }
+        .joinToString("")
+    val firstDot = normalized.indexOf('.')
     return if (firstDot == -1) {
-        filtered.take(9)
+        normalized.take(9)
     } else {
-        filtered.take(firstDot + 1) + filtered.drop(firstDot + 1).filter(Char::isDigit).take(2)
+        val whole = normalized.take(firstDot).take(9)
+        val fraction = normalized.drop(firstDot + 1).filter { it in '0'..'9' }.take(2)
+        "$whole.$fraction"
     }
 }
 
 private fun String.toMinorOrNull(): Long? {
-    val value = toDoubleOrNull() ?: return null
-    return (value * 100.0).roundToLong()
+    val decimal = replace(',', '.').toBigDecimalOrNull() ?: return null
+    if (decimal < java.math.BigDecimal.ZERO) return null
+    return runCatching {
+        decimal.movePointRight(2)
+            .setScale(0, java.math.RoundingMode.HALF_UP)
+            .longValueExact()
+    }.getOrNull()
 }
 
 private fun String.toLocalDateOrNull(): LocalDate? {
@@ -1538,15 +1553,16 @@ private fun chartBars(
 }
 
 private fun billRangeLabel(bill: MonthlyBill): String {
-    val start = YearMonth.parse(bill.startMonthKey).format(DateTimeFormatter.ofPattern("MMM yyyy"))
-    val end = bill.endMonthKey?.let { YearMonth.parse(it).format(DateTimeFormatter.ofPattern("MMM yyyy")) }
+    val fmt = DateTimeFormatter.ofPattern("MMM yyyy")
+    val start = runCatching { YearMonth.parse(bill.startMonthKey).format(fmt) }.getOrDefault(bill.startMonthKey)
+    val end = bill.endMonthKey?.let { key -> runCatching { YearMonth.parse(key).format(fmt) }.getOrDefault(key) }
     return if (end == null) "$start onward" else "$start - $end"
 }
 
 private fun LocalDate.toMillis(): Long {
-    return atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+    return atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
 }
 
 private fun Long.toLocalDate(): LocalDate {
-    return Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).toLocalDate()
+    return Instant.ofEpochMilli(this).atZone(java.time.ZoneOffset.UTC).toLocalDate()
 }

@@ -45,6 +45,15 @@ class WeatherGlassWidgetProvider : AppWidgetProvider() {
         WeatherSyncWorker.enqueueImmediateSync(context)
     }
 
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        val mgr = AppWidgetManager.getInstance(context)
+        val solarIds = mgr.getAppWidgetIds(ComponentName(context, SolarArcWidgetProvider::class.java))
+        if (solarIds.isEmpty()) {
+            WeatherSyncWorker.cancelPeriodicSync(context)
+        }
+    }
+
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         WeatherSyncWorker.schedulePeriodicSync(context)
         val appCtx = context.applicationContext
@@ -92,33 +101,37 @@ class WeatherGlassWidgetProvider : AppWidgetProvider() {
             val useFahrenheit = WeatherPrefs.useFahrenheit(context)
             val puffs = WeatherCloudPuffCache.getOrCreateBlocking()
 
-            val sizePx = 500
+            val sizePx = 440
             val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bmp)
-            val inset = sizePx * 0.025f
-            val cardRect = RectF(inset, inset, sizePx - inset, sizePx - inset)
-            WeatherGlassRenderer().drawStaticCube(
-                canvas = canvas,
-                rect = cardRect,
-                snapshot = snapshot,
-                useFahrenheit = useFahrenheit,
-                transparentOverWallpaper = true,
-                puffs = puffs,
-            )
+            try {
+                val canvas = Canvas(bmp)
+                val inset = sizePx * 0.025f
+                val cardRect = RectF(inset, inset, sizePx - inset, sizePx - inset)
+                WeatherGlassRenderer().drawStaticCube(
+                    canvas = canvas,
+                    rect = cardRect,
+                    snapshot = snapshot,
+                    useFahrenheit = useFahrenheit,
+                    transparentOverWallpaper = true,
+                    puffs = puffs,
+                )
 
-            val refreshIntent = PendingIntent.getBroadcast(
-                context,
-                ACTION_REFRESH_WEATHER.hashCode(),
-                Intent(context, WeatherWidgetActionReceiver::class.java).apply {
-                    action = ACTION_REFRESH_WEATHER
-                },
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            ids.forEach { id ->
-                val views = RemoteViews(context.packageName, R.layout.widget_weather_glass)
-                views.setImageViewBitmap(R.id.weather_glass_canvas, bmp)
-                views.setOnClickPendingIntent(R.id.weather_glass_root, refreshIntent)
-                manager.updateAppWidget(id, views)
+                val refreshIntent = PendingIntent.getBroadcast(
+                    context,
+                    ACTION_REFRESH_WEATHER.hashCode(),
+                    Intent(context, WeatherWidgetActionReceiver::class.java).apply {
+                        action = ACTION_REFRESH_WEATHER
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                ids.forEach { id ->
+                    val views = RemoteViews(context.packageName, R.layout.widget_weather_glass)
+                    views.setImageViewBitmap(R.id.weather_glass_canvas, bmp)
+                    views.setOnClickPendingIntent(R.id.weather_glass_root, refreshIntent)
+                    manager.updateAppWidget(id, views)
+                }
+            } finally {
+                bmp.recycle()
             }
         }
     }

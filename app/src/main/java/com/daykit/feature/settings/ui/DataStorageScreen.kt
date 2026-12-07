@@ -74,8 +74,10 @@ fun DataStorageScreen(container: AppContainer, onBack: () -> Unit) {
             runCatching {
                 val (text, count) = produce()
                 withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(text) }
+                    val out = runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
+                        ?: context.contentResolver.openOutputStream(uri)
                         ?: error("Could not open the file")
+                    out.bufferedWriter().use { it.write(text) }
                 }
                 count
             }.onSuccess { count ->
@@ -105,14 +107,38 @@ fun DataStorageScreen(container: AppContainer, onBack: () -> Unit) {
         if (uri != null) {
             container.sensitiveKeyManager.runWhenUnlocked {
                 writeExport(uri, "notes") {
-                    val notes = container.secureNoteRepository.observeNotes().first()
+                    val records = container.secureNoteRepository.exportRecords()
+                    val notes = records.map {
+                        com.daykit.feature.notes.data.SecureNote(
+                            id = 0,
+                            noteId = it.noteId,
+                            title = it.title,
+                            content = it.content,
+                            labels = it.labels,
+                            version = it.version,
+                            createdAtMillis = it.createdAtMillis,
+                            updatedAtMillis = it.updatedAtMillis,
+                        )
+                    }
                     DataExports.notesMarkdown(notes) to notes.size
                 }
             }
         }
     }
 
-    // Notes leave the encrypted store as readable text, so confirm with the PIN first.
+    // Both notes and financial history leave DayKit unencrypted, so confirm with the PIN first.
+    val expensesExport = rememberPinGatedChange<Unit>(
+        container = container,
+        title = "Export expenses",
+        message = {
+            "Your expense history will be saved as a readable, unencrypted CSV file. " +
+                "Enter your master ${container.credentialRepository.credentialKind().label} to continue."
+        },
+        apply = {
+            container.sensitiveKeyManager.expectingActivityResult = true
+            expensesLauncher.launch("daykit-expenses-${LocalDate.now()}.csv")
+        },
+    )
     val notesExport = rememberPinGatedChange<Unit>(
         container = container,
         title = "Export notes",
@@ -172,8 +198,7 @@ fun DataStorageScreen(container: AppContainer, onBack: () -> Unit) {
                     trailing = { NavChevron() },
                     onClick = {
                         message = null
-                        container.sensitiveKeyManager.expectingActivityResult = true
-                        expensesLauncher.launch("daykit-expenses-${LocalDate.now()}.csv")
+                        expensesExport.request(Unit, true)
                     },
                 )
                 RowDivider()
@@ -223,7 +248,7 @@ private suspend fun loadStats(container: AppContainer, context: android.content.
     return StorageStats(
         keyStoreEntries = safe { container.keyStoreRepository.observeEntries().first().size },
         notes = safe { container.secureNoteRepository.observeNotes().first().size },
-        noteImages = safe { container.secureNoteRepository.observeImagesByNote().first().values.sumOf { it.size } },
+        noteImages = safe { container.secureNoteRepository.countLiveImages() },
         vaultFiles = vault?.size,
         vaultBytes = vault?.sumOf { it.sizeBytes },
         expenses = safe { container.expenseRepository.observeAllEntries().first().size },

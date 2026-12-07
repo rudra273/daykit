@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -85,7 +87,9 @@ private fun OnboardingScaffold(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
                 .windowInsetsPadding(WindowInsets.statusBars)
+                .windowInsetsPadding(WindowInsets.navigationBars)
                 .padding(horizontal = Spacing.xl, vertical = Spacing.xl),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -140,6 +144,7 @@ fun SetupCredentialScreen(
     var firstPin by remember { mutableStateOf<String?>(null) }
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
 
     val confirming = firstPin != null
     val label = kind.label
@@ -154,6 +159,7 @@ fun SetupCredentialScreen(
     val validationError = CredentialRepository.newCredentialError(pin, kind)
 
     fun submit() {
+        if (saving) return
         if (!confirming) {
             if (validationError != null) {
                 error = validationError
@@ -162,6 +168,7 @@ fun SetupCredentialScreen(
             firstPin = pin
             pin = ""
         } else if (pin == firstPin) {
+            saving = true
             onCredentialReady(pin, kind)
         } else {
             error = if (kind == CredentialKind.Pin) "PINs do not match" else "Passwords do not match"
@@ -185,18 +192,34 @@ fun SetupCredentialScreen(
         ) {
             Spacer(Modifier.height(Spacing.sm))
             if (kind == CredentialKind.Pin) {
+                val targetDots = if (confirming) {
+                    (firstPin?.length ?: CredentialRepository.MIN_PIN_LENGTH)
+                        .coerceIn(CredentialRepository.MIN_PIN_LENGTH, CredentialRepository.MAX_PIN_LENGTH)
+                } else {
+                    pin.length.coerceIn(CredentialRepository.MIN_PIN_LENGTH, CredentialRepository.MAX_PIN_LENGTH)
+                }
                 PinDots(
-                    length = CredentialRepository.MIN_PIN_LENGTH,
-                    filledCount = pin.length.coerceAtMost(CredentialRepository.MIN_PIN_LENGTH),
+                    length = targetDots,
+                    filledCount = pin.length.coerceAtMost(targetDots),
                     error = error != null,
                 )
+                if (!confirming && pin.length >= CredentialRepository.MIN_PIN_LENGTH) {
+                    Spacer(Modifier.height(Spacing.xs))
+                    Text(
+                        text = "${pin.length} of ${CredentialRepository.MAX_PIN_LENGTH} digits",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.extendedColors.textMuted,
+                    )
+                }
                 Spacer(Modifier.height(Spacing.xxl))
                 PinPad(
                     onDigit = { d ->
-                        pin = CredentialRepository.sanitize(pin + d, kind)
-                        error = null
+                        if (!saving) {
+                            pin = CredentialRepository.sanitize(pin + d, kind)
+                            error = null
+                        }
                     },
-                    onBackspace = { pin = pin.dropLast(1); error = null },
+                    onBackspace = { if (!saving) { pin = pin.dropLast(1); error = null } },
                 )
             } else {
                 AppTextField(
@@ -218,8 +241,12 @@ fun SetupCredentialScreen(
             }
             Spacer(Modifier.height(Spacing.xl))
             PrimaryButton(
-                text = if (confirming) "Confirm" else "Continue",
-                enabled = if (confirming) pin.isNotEmpty() else validationError == null,
+                text = when {
+                    saving -> "Setting up…"
+                    confirming -> "Confirm"
+                    else -> "Continue"
+                },
+                enabled = !saving && if (confirming) pin.isNotEmpty() else validationError == null,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = ::submit,
             )
@@ -289,7 +316,7 @@ fun BiometricSetupScreen(
             Spacer(Modifier.height(Spacing.sm))
             Text(it, color = MaterialTheme.extendedColors.warning, style = MaterialTheme.typography.bodyMedium)
         }
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(Spacing.xl))
         if (canUseBiometric) {
             PrimaryButton(
                 text = "Enable biometric",
@@ -311,11 +338,14 @@ fun BiometricSetupScreen(
 fun PermissionGrantScreen(
     permissions: AppLockPermissionState,
     onRefresh: () -> Unit,
+    onExpectActivityResult: () -> Unit = {},
+    onContinue: () -> Unit = onRefresh,
 ) {
     val context = LocalContext.current
 
     fun openSettings(block: () -> android.content.Intent) {
         try {
+            onExpectActivityResult()
             context.startActivity(block())
         } catch (_: ActivityNotFoundException) {
             onRefresh()
@@ -326,8 +356,8 @@ fun PermissionGrantScreen(
         stepIndex = 2,
         stepCount = 3,
         icon = Icons.Rounded.Settings,
-        headline = "Permissions",
-        subtitle = "App Lock needs these to detect and cover locked apps. Everything stays on your device.",
+        headline = "Optional permissions",
+        subtitle = "App Lock and Focus use these to detect and cover locked apps. Everything stays on your device, and you can grant them later.",
     ) {
         AppCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
             PermissionRow(
@@ -345,12 +375,19 @@ fun PermissionGrantScreen(
                 onClick = { openSettings { PermissionIntents.overlaySettings(context) } },
             )
         }
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(Spacing.xl))
         PrimaryButton(
-            text = "Continue",
+            text = if (permissions.allGranted) "Continue" else "Skip for now",
             modifier = Modifier.fillMaxWidth(),
-            leadingIcon = { Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp)) },
-            onClick = onRefresh,
+            leadingIcon = if (permissions.allGranted) {
+                { Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp)) }
+            } else {
+                null
+            },
+            onClick = {
+                onRefresh()
+                onContinue()
+            },
         )
     }
 }

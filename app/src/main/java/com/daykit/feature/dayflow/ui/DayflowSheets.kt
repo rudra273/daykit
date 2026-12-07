@@ -287,10 +287,7 @@ fun LogActivitySheet(
     }
     var costText by remember(existing) {
         mutableStateOf(
-            existing?.costMinor?.let { minor ->
-                val major = minor / 100.0
-                ActivityInsights.formatNumber(major)
-            }.orEmpty(),
+            existing?.costMinor?.let { minor -> formatMinorCost(minor) }.orEmpty(),
         )
     }
     var note by remember(existing) { mutableStateOf(existing?.note.orEmpty()) }
@@ -305,9 +302,10 @@ fun LogActivitySheet(
 
     val canSave = when (activity.inputType) {
         ActivityInputType.BloodPressure -> systolic != null && diastolic != null && systolic > 0 && diastolic > 0
-        ActivityInputType.Counter, ActivityInputType.Number -> primaryText.toDoubleOrNull()?.let { it > 0.0 } == true
-        ActivityInputType.Duration -> primaryText.toDoubleOrNull()?.let { it > 0.0 } == true
-        ActivityInputType.Workout -> (primaryText.toDoubleOrNull() ?: 0.0) > 0.0 || (secondaryText.toDoubleOrNull() ?: 0.0) > 0.0
+        ActivityInputType.Counter, ActivityInputType.Number -> primaryText.toDoubleOrNull()?.let { it.isFinite() && it > 0.0 } == true
+        ActivityInputType.Duration -> primaryText.toDoubleOrNull()?.let { it.isFinite() && it > 0.0 } == true
+        ActivityInputType.Workout -> (primaryText.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0) > 0.0 ||
+            (secondaryText.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0) > 0.0
         ActivityInputType.Cycle, ActivityInputType.Event, ActivityInputType.Maintenance -> true
     }
 
@@ -648,12 +646,12 @@ fun LogActivitySheet(
                         } else {
                             note.trim()
                         }
-                        val costMinor = costText.toDoubleOrNull()?.takeIf { it > 0.0 }?.let { (it * 100.0).roundToLong() }
+                        val costMinor = parseMinorCost(costText)
                         onSave(
                             logDate,
                             if (existing == null && activity.inputType == ActivityInputType.Cycle) cycleSpanDays else 1,
-                            primaryText.toDoubleOrNull(),
-                            secondaryText.toDoubleOrNull(),
+                            primaryText.toDoubleOrNull()?.takeIf { it.isFinite() },
+                            secondaryText.toDoubleOrNull()?.takeIf { it.isFinite() },
                             activity.unit,
                             selectedTag,
                             costMinor,
@@ -1286,7 +1284,7 @@ fun CustomActivitySheet(
                     enabled = name.isNotBlank(),
                     modifier = Modifier.weight(1f),
                     onClick = {
-                        val goal = goalText.toDoubleOrNull()?.takeIf { it > 0.0 }
+                        val goal = goalText.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
                         val step = when (inputType) {
                             ActivityInputType.Counter -> existing?.stepAmount ?: 1.0
                             ActivityInputType.Duration -> 15.0
@@ -1316,12 +1314,28 @@ private fun sanitizeDecimal(raw: String): String {
     return buildString {
         raw.forEach { ch ->
             when {
-                ch.isDigit() -> append(ch)
-                ch == '.' && !seenDot -> {
+                ch in '0'..'9' -> append(ch)
+                (ch == '.' || ch == ',') && !seenDot -> {
                     seenDot = true
-                    append(ch)
+                    append('.')
                 }
             }
         }
     }.take(10)
+}
+
+private fun formatMinorCost(minor: Long): String {
+    val absMinor = kotlin.math.abs(minor)
+    val whole = absMinor / 100L
+    val cents = absMinor % 100L
+    val prefix = if (minor < 0L) "-" else ""
+    return if (cents == 0L) "$prefix$whole" else "$prefix$whole.${cents.toString().padStart(2, '0')}"
+}
+
+private fun parseMinorCost(raw: String): Long? {
+    val decimal = raw.replace(',', '.').toBigDecimalOrNull() ?: return null
+    if (decimal <= java.math.BigDecimal.ZERO) return null
+    return runCatching {
+        decimal.movePointRight(2).setScale(0, java.math.RoundingMode.HALF_UP).longValueExact()
+    }.getOrNull()
 }

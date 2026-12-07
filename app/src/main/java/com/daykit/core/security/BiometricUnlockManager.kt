@@ -6,6 +6,7 @@ import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import androidx.core.content.edit
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -46,8 +47,10 @@ class BiometricUnlockManager(context: Context) {
                 alias,
                 KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
             )
+                .setKeySize(256)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setRandomizedEncryptionRequired(true)
                 .setUserAuthenticationRequired(true)
                 .setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
                 .setInvalidatedByBiometricEnrollment(true)
@@ -98,11 +101,30 @@ class BiometricUnlockManager(context: Context) {
         } catch (_: KeyPermanentlyInvalidatedException) {
             clear()
             null
-        } catch (_: Exception) {
+        } catch (_: UnrecoverableKeyException) {
             clear()
+            null
+        } catch (_: Exception) {
+            // Transient Keystore/TEE error — do NOT permanently wipe biometric enrollment.
             null
         } finally {
             iv.fill(0)
+        }
+    }
+
+    /** Verifies a CryptoObject cipher authenticated by BiometricPrompt without unlocking MSK. */
+    fun verifyAuthenticatedCipher(cipher: Cipher): Boolean {
+        val ciphertext = prefs.getString(KEY_WRAPPED_MSK, null)
+            ?.let { runCatching { it.decodeBase64() }.getOrNull() }
+            ?: return false
+        return try {
+            val msk = cipher.doFinal(ciphertext)
+            msk.fill(0)
+            true
+        } catch (_: Exception) {
+            false
+        } finally {
+            ciphertext.fill(0)
         }
     }
 

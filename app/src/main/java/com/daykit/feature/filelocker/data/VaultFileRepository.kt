@@ -9,13 +9,17 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.system.Os
 import com.daykit.core.security.CipherPayload
 import com.daykit.core.security.SensitiveDataLockedException
 import com.daykit.core.security.ValueCipher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
@@ -40,6 +44,7 @@ class VaultFileRepository(
     private val streamingCrypto: VaultStreamingCrypto,
     private val cipher: ValueCipher,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val unlockedFlow: Flow<Boolean> = flowOf(true),
 ) {
     private val appContext = context.applicationContext
     private val vaultDir: File by lazy {
@@ -47,13 +52,11 @@ class VaultFileRepository(
     }
 
     fun observeFiles(): Flow<List<VaultFile>> =
-        dao.observeAll().map { list -> list.map { it.toVaultFile() } }
-            .catch { error ->
-                // Metadata decryption needs the PIN-derived key. If the DB
-                // re-queries between the key being wiped (background) and the
-                // unlock gate recomposing, emit nothing instead of crashing.
-                if (error is SensitiveDataLockedException) emit(emptyList()) else throw error
-            }
+        combine(dao.observeAll(), unlockedFlow) { list, unlocked ->
+            if (!unlocked) emptyList() else list.map { it.toVaultFile() }
+        }.catch { error ->
+            if (error is SensitiveDataLockedException) emit(emptyList()) else throw error
+        }
 
     /** Reloads selected metadata after an external picker has required re-authentication. */
     suspend fun getFiles(fileIds: Set<String>): List<VaultFile> =
@@ -71,6 +74,7 @@ class VaultFileRepository(
      * @return true if the original was also removed from its source location.
      */
     suspend fun importFile(uri: Uri): Boolean {
+        require(uri.scheme == "content") { "Only content:// URIs can be imported into the File Vault" }
         val meta = resolveSourceMeta(uri)
         val fileId = UUID.randomUUID().toString()
         val blob = VaultStorageSafety.createBlob(vaultDir)
@@ -79,16 +83,20 @@ class VaultFileRepository(
         val dek = ByteArray(DEK_BYTES).also(secureRandom::nextBytes)
         try {
             var plaintextSize = 0L
-            appContext.contentResolver.openInputStream(uri).use { rawInput ->
-                checkNotNull(rawInput) { "Could not open source file" }
-                FileOutputStream(blob).use { fileOut ->
-                    streamingCrypto.newEncryptingStream(dek, fileOut, fileId.toByteArray()).use { cipherOut ->
-                        plaintextSize = rawInput.copyToCounting(cipherOut)
+            val afd = appContext.contentResolver.openAssetFileDescriptor(uri, "r")
+                ?: error("Could not open source file")
+            afd.use { descriptor ->
+                verifyOutsidePrivateData(descriptor.parcelFileDescriptor.fd)
+                descriptor.createInputStream().use { rawInput ->
+                    FileOutputStream(blob).use { fileOut ->
+                        streamingCrypto.newEncryptingStream(dek, fileOut, fileId.toByteArray()).use { cipherOut ->
+                            plaintextSize = rawInput.copyToCounting(cipherOut)
+                        }
                     }
+                    // The encrypting stream closes fileOut when it flushes the final
+                    // segment, so fsync must go through a reopened handle.
+                    fsync(blob)
                 }
-                // The encrypting stream closes fileOut when it flushes the final
-                // segment, so fsync must go through a reopened handle.
-                fsync(blob)
             }
 
             val wrappedDek = cipher.encryptBytes(dek, DEK_AAD)
@@ -128,8 +136,13 @@ class VaultFileRepository(
         val blob = File(vaultDir, entity.storedFileName)
         if (!blob.exists()) return null
         val dek = unwrapDek(entity)
+        var rawStream: FileInputStream? = null
         return try {
-            streamingCrypto.newDecryptingStream(dek, blob.inputStream(), fileId.toByteArray())
+            rawStream = blob.inputStream()
+            streamingCrypto.newDecryptingStream(dek, rawStream, fileId.toByteArray())
+        } catch (error: Throwable) {
+            runCatching { rawStream?.close() }
+            throw error
         } finally {
             dek.fill(0)
         }
@@ -146,19 +159,23 @@ class VaultFileRepository(
         val blob = File(vaultDir, entity.storedFileName)
         if (!blob.exists()) return null
         val dek = unwrapDek(entity)
+        var raf: java.io.RandomAccessFile? = null
         return try {
-            val channel = java.io.RandomAccessFile(blob, "r").channel
-            streamingCrypto.newSeekableDecryptingChannel(dek, channel, fileId.toByteArray())
+            raf = java.io.RandomAccessFile(blob, "r")
+            streamingCrypto.newSeekableDecryptingChannel(dek, raf.channel, fileId.toByteArray())
+        } catch (error: Throwable) {
+            runCatching { raf?.close() }
+            throw error
         } finally {
             dek.fill(0)
         }
     }
 
-    /** Streams a file's decrypted bytes into [destination]. */
+    /** Streams a file's decrypted bytes into [destination], always closing [destination]. */
     suspend fun exportTo(fileId: String, destination: OutputStream): Boolean {
-        val input = openDecryptedStream(fileId) ?: return false
-        input.use { plaintext ->
-            destination.use { out -> plaintext.copyTo(out) }
+        destination.use { out ->
+            val input = openDecryptedStream(fileId) ?: return false
+            input.use { plaintext -> plaintext.copyTo(out) }
         }
         return true
     }
@@ -174,10 +191,11 @@ class VaultFileRepository(
     }
 
     fun observeTrash(): Flow<List<VaultFile>> =
-        dao.observeTrash().map { list -> list.map { it.toVaultFile() } }
-            .catch { error ->
-                if (error is SensitiveDataLockedException) emit(emptyList()) else throw error
-            }
+        combine(dao.observeTrash(), unlockedFlow) { list, unlocked ->
+            if (!unlocked) emptyList() else list.map { it.toVaultFile() }
+        }.catch { error ->
+            if (error is SensitiveDataLockedException) emit(emptyList()) else throw error
+        }
 
     suspend fun emptyTrash() {
         dao.trashedIds().forEach { deleteForever(it) }
@@ -186,6 +204,14 @@ class VaultFileRepository(
     /** Purges files past the retention window. Needs no key, so it can run before unlock. */
     suspend fun purgeExpiredTrash(nowMillis: Long = clock()) {
         dao.trashedBefore(RecentlyDeleted.purgeCutoff(nowMillis)).forEach { deleteForever(it) }
+    }
+
+    /** Deletes orphan `.bin` blobs left behind by crashed imports or failed deletes. Needs no key. */
+    suspend fun pruneOrphans() {
+        val liveNames = dao.allStoredFileNames().toHashSet()
+        vaultDir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(BLOB_EXTENSION) && it.name !in liveNames }
+            ?.forEach { it.delete() }
     }
 
     /** Permanently removes the row and its encrypted blob. */
@@ -229,7 +255,17 @@ class VaultFileRepository(
         require(records.map { it.fileId }.distinct().size == records.size) { "Duplicate vault IDs in backup" }
         BackupLimits.checkVaultSizes(records.map { it.plaintext.size.toLong() })
         records.forEach { record ->
-            if (dao.getByFileId(record.fileId) != null) return@forEach
+            val existing = dao.getByFileId(record.fileId)
+            if (existing != null) {
+                val existingBlob = File(vaultDir, existing.storedFileName)
+                if (existingBlob.isFile) {
+                    // Restore out of Recently Deleted if the user trashed it locally.
+                    if (existing.deletedAtMillis != null) {
+                        dao.setDeletedAt(record.fileId, null)
+                    }
+                    return@forEach
+                }
+            }
             val blob = VaultStorageSafety.createBlob(vaultDir)
             val storedName = blob.name
             val dek = ByteArray(DEK_BYTES).also(secureRandom::nextBytes)
@@ -245,6 +281,7 @@ class VaultFileRepository(
                 val mimeCipher = cipher.encryptString(record.mimeType, record.fileId)
                 dao.upsert(
                     VaultFileEntity(
+                        id = existing?.id ?: 0,
                         fileId = record.fileId,
                         storedFileName = storedName,
                         nameCiphertext = nameCipher.ciphertext,
@@ -255,6 +292,7 @@ class VaultFileRepository(
                         wrappedDekIv = wrappedDek.iv,
                         sizeBytes = record.plaintext.size.toLong(),
                         createdAtMillis = record.createdAtMillis,
+                        deletedAtMillis = null,
                     ),
                 )
             } catch (error: Throwable) {
@@ -291,19 +329,32 @@ class VaultFileRepository(
 
     private data class SourceMeta(val name: String, val mimeType: String)
 
+    /** Rejects file descriptors that point inside DayKit's own private app storage (CWE-610). */
+    private fun verifyOutsidePrivateData(fd: Int) {
+        val resolved = runCatching {
+            File(Os.readlink("/proc/self/fd/$fd")).canonicalPath
+        }.getOrNull() ?: return
+        val blockedDirs = listOfNotNull(
+            appContext.applicationInfo.dataDir,
+            appContext.applicationInfo.deviceProtectedDataDir,
+            appContext.filesDir.parent,
+        ).mapNotNull { runCatching { File(it).canonicalPath }.getOrNull() }
+        require(blockedDirs.none { dir -> resolved == dir || resolved.startsWith("$dir/") }) {
+            "Refusing to import app-private file into File Vault"
+        }
+    }
+
     private fun resolveSourceMeta(uri: Uri): SourceMeta {
         val resolver = appContext.contentResolver
-        val mimeType = resolver.getType(uri).orEmpty().ifBlank { GENERIC_MIME_TYPE }
+        val mimeType = runCatching { resolver.getType(uri) }.getOrNull().orEmpty().ifBlank { GENERIC_MIME_TYPE }
         val fallback = if (mimeType.startsWith("video/")) "video" else "file"
-        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME))
-                } else {
-                    null
+        val name = runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    val col = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (col >= 0 && cursor.moveToFirst()) cursor.getString(col) else null
                 }
-            }
-            ?.takeIf { it.isNotBlank() } ?: fallback
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallback
         return SourceMeta(name = name, mimeType = mimeType)
     }
 
@@ -348,7 +399,13 @@ class VaultFileRepository(
             put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        val target = resolver.insert(collection, values) ?: return false
+        val target = runCatching { resolver.insert(collection, values) }.getOrNull()
+            ?: runCatching {
+                // Fallback to Downloads if MediaStore rejects an exotic MIME type for Images/Video.
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/DayKit")
+                resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+            }.getOrNull()
+            ?: return false
         return restoreVaultCopy(
             publish = {
                 val out = resolver.openOutputStream(target)

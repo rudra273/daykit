@@ -41,7 +41,9 @@ internal fun ReminderPermissionNotice() {
                 val intent = if (!notificationsEnabled) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                     .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
                 else Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}"))
-                context.startActivity(intent)
+                (context.applicationContext as? com.daykit.DayKitApplication)
+                    ?.container?.sensitiveKeyManager?.expectingActivityResult = true
+                runCatching { context.startActivity(intent) }
             }) { Text(if (!notificationsEnabled) "Enable notifications" else "Allow precise alarms") }
         }
     }

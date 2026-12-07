@@ -6,6 +6,7 @@ import org.json.JSONObject
 
 class HabitBackupContributor(
     private val repository: HabitRepository,
+    private val onImported: (suspend (List<Habit>) -> Unit)? = null,
 ) : BackupContributor {
     override val toolKey: String = "habits"
     override val schemaVersion: Int = 1
@@ -56,31 +57,32 @@ class HabitBackupContributor(
     override suspend fun importJson(payload: JSONObject) {
         val habits = payload.getJSONArray("habits")
         val logs = payload.getJSONArray("logs")
+        val parsedHabits = buildList {
+            for (index in 0 until habits.length()) {
+                val habit = habits.getJSONObject(index)
+                add(
+                    Habit(
+                        habitId = habit.getString("habitId"),
+                        name = habit.getString("name"),
+                        kind = HabitKind.valueOf(habit.getString("kind")),
+                        goalType = HabitGoalType.valueOf(habit.getString("goalType")),
+                        targetMinutes = habit.optInt("targetMinutes", 0),
+                        targetCount = habit.optInt("targetCount", 0),
+                        unitLabel = habit.optString("unitLabel", "times"),
+                        colorIndex = habit.optInt("colorIndex", 0),
+                        reminderEnabled = habit.optBoolean("reminderEnabled", false),
+                        reminderHour = habit.optInt("reminderHour", 20).coerceIn(0, 23),
+                        reminderMinute = habit.optInt("reminderMinute", 0).coerceIn(0, 59),
+                        active = habit.optBoolean("active", true),
+                        createdAtMillis = habit.getLong("createdAtMillis"),
+                        updatedAtMillis = habit.getLong("updatedAtMillis"),
+                    ),
+                )
+            }
+        }
         repository.importRecords(
             HabitBackupRecord(
-                habits = buildList {
-                    for (index in 0 until habits.length()) {
-                        val habit = habits.getJSONObject(index)
-                        add(
-                            Habit(
-                                habitId = habit.getString("habitId"),
-                                name = habit.getString("name"),
-                                kind = HabitKind.valueOf(habit.getString("kind")),
-                                goalType = HabitGoalType.valueOf(habit.getString("goalType")),
-                                targetMinutes = habit.optInt("targetMinutes", 0),
-                                targetCount = habit.optInt("targetCount", 0),
-                                unitLabel = habit.optString("unitLabel", "times"),
-                                colorIndex = habit.optInt("colorIndex", 0),
-                                reminderEnabled = habit.optBoolean("reminderEnabled", false),
-                                reminderHour = habit.optInt("reminderHour", 20),
-                                reminderMinute = habit.optInt("reminderMinute", 0),
-                                active = habit.optBoolean("active", true),
-                                createdAtMillis = habit.getLong("createdAtMillis"),
-                                updatedAtMillis = habit.getLong("updatedAtMillis"),
-                            ),
-                        )
-                    }
-                },
+                habits = parsedHabits,
                 logs = buildList {
                     for (index in 0 until logs.length()) {
                         val log = logs.getJSONObject(index)
@@ -102,5 +104,6 @@ class HabitBackupContributor(
                 },
             ),
         )
+        onImported?.invoke(parsedHabits)
     }
 }

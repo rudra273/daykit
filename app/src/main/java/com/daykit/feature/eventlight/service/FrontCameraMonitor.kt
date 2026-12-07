@@ -13,7 +13,9 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import com.daykit.R
+import com.daykit.core.data.AppPreferences
 import com.daykit.feature.eventlight.data.EventLightStore
+import com.daykit.feature.widget.EventLightActionReceiver
 import com.daykit.feature.widget.EventLightWidgetProvider
 
 /**
@@ -78,6 +80,7 @@ object FrontCameraMonitor {
     }
 
     private fun onFrontCameraOpened(context: Context) {
+        if (!AppPreferences.notifyFrontCamera) return
         val settings = EventLightStore.get(context)
         if (settings.enabled) return
         if (!Settings.canDrawOverlays(context)) return
@@ -97,7 +100,7 @@ object FrontCameraMonitor {
         }
         manager.createNotificationChannel(channel)
 
-        val turnOnIntent = Intent(context, EventLightWidgetProvider::class.java).apply {
+        val turnOnIntent = Intent(context, EventLightActionReceiver::class.java).apply {
             action = EventLightWidgetProvider.ACTION_TURN_ON
         }
         val turnOnPendingIntent = PendingIntent.getBroadcast(
@@ -108,7 +111,7 @@ object FrontCameraMonitor {
         )
 
         val notification = Notification.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_daykit_mark)
             .setContentTitle("Front camera is on")
             .setContentText("Tap to turn on Edge Light")
             .setContentIntent(turnOnPendingIntent)

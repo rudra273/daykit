@@ -24,9 +24,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.SearchOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -69,6 +71,7 @@ fun FocusGroupEditorSheet(
     otherSets: List<FocusGroup>,
     weeklyUsage: Map<String, Long>,
     onSave: (name: String, colorIndex: Int, packageNames: List<String>) -> Unit,
+    onDelete: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     var name by remember { mutableStateOf(existing?.name.orEmpty()) }
@@ -77,6 +80,7 @@ fun FocusGroupEditorSheet(
         mutableStateListOf<String>().apply { addAll(existing?.packageNames.orEmpty()) }
     }
     var query by remember { mutableStateOf("") }
+    var confirmDelete by remember { mutableStateOf(false) }
 
     val palette = focusSetPalette()
 
@@ -202,6 +206,14 @@ fun FocusGroupEditorSheet(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (existing != null && onDelete != null) {
+                    AppTextButton(
+                        text = "Delete",
+                        color = MaterialTheme.extendedColors.danger,
+                        onClick = { confirmDelete = true },
+                    )
+                    Spacer(Modifier.weight(1f))
+                }
                 AppTextButton(text = "Cancel", onClick = onDismiss)
                 Spacer(Modifier.width(Spacing.sm))
                 PrimaryButton(
@@ -211,6 +223,32 @@ fun FocusGroupEditorSheet(
                 )
             }
         }
+    }
+
+    if (confirmDelete && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            containerColor = MaterialTheme.extendedColors.card,
+            shape = MaterialTheme.shapes.large,
+            title = { Text("Delete app set?", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Text(
+                    text = "This removes \"${existing?.name.orEmpty()}\" and any routines that use it.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.extendedColors.textMuted,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = false; onDelete() }) {
+                    Text("Delete", color = MaterialTheme.extendedColors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text("Cancel", color = MaterialTheme.extendedColors.textMuted)
+                }
+            },
+        )
     }
 }
 

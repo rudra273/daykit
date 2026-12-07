@@ -700,7 +700,7 @@ class WeatherGlassRenderer {
                 }
             } else {
                 sunGlowPaint.shader = RadialGradient(
-                    s * 0.76f, s * 0.16f, s * 0.72f,
+                    s * 0.76f, s * 0.16f, (s * 0.72f).coerceAtLeast(1f),
                     intArrayOf(
                         Color.argb((0.36f * clearFactor * 255).toInt(), 156, 220, 255),
                         Color.argb((0.14f * clearFactor * 255).toInt(), 76, 163, 255),

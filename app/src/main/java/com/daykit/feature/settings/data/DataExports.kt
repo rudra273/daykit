@@ -44,10 +44,18 @@ object DataExports {
         }
     }
 
-    private fun csvField(value: String): String =
-        if (value.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) {
-            "\"" + value.replace("\"", "\"\"") + "\""
+    private fun csvField(value: String): String {
+        // Neutralize spreadsheet formula prefixes (CWE-1236) so user-entered text
+        // cannot execute formulas when opened in Excel/Google Sheets.
+        val neutralized = if (value.isNotEmpty() && value[0] in charArrayOf('=', '+', '-', '@', '\t', '\r')) {
+            "'$value"
         } else {
             value
         }
+        return if (neutralized.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) {
+            "\"" + neutralized.replace("\"", "\"\"") + "\""
+        } else {
+            neutralized
+        }
+    }
 }

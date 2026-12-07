@@ -493,8 +493,8 @@ object DailyWidgetDataProvider {
             runCatching {
                 val habits = container.database.habitDao().getAllHabits()
                 val todayStr = today.toString()
-                val completedHabitIds = container.database.habitDao().getAllLogs()
-                    .filter { it.date == todayStr && it.completed && !it.relapse }
+                val completedHabitIds = container.database.habitDao().getLogsForDate(todayStr)
+                    .filter { it.completed && !it.relapse }
                     .mapTo(mutableSetOf()) { it.habitId }
                 val pendingHabits = habits.filter {
                     it.active && it.kind == HabitKind.Build.name && it.habitId !in completedHabitIds

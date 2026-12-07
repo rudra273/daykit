@@ -87,16 +87,18 @@ object WeatherIcons {
 
     /** Static sun (no rotating rays). [size] is the icon box size. */
     fun drawSun(canvas: Canvas, cx: Float, cy: Float, size: Float, alpha: Float = 1f) {
+        if (size <= 1f) return
         val a = alpha.coerceIn(0f, 1f)
+        val glowR = (size * 0.6f).coerceAtLeast(1f)
         val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
-                cx, cy, size * 0.6f,
+                cx, cy, glowR,
                 Color.argb((115 * a).toInt(), 255, 202, 40),
                 Color.TRANSPARENT,
                 Shader.TileMode.CLAMP,
             )
         }
-        canvas.drawCircle(cx, cy, size * 0.6f, glow)
+        canvas.drawCircle(cx, cy, glowR, glow)
         val sunPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb((255 * a).toInt(), 255, 184, 28)
             strokeCap = Paint.Cap.ROUND
@@ -117,17 +119,19 @@ object WeatherIcons {
 
     /** Static crescent moon with a soft glow. [size] is the icon box size. */
     fun drawMoon(canvas: Canvas, cx: Float, cy: Float, size: Float, alpha: Float = 1f) {
+        if (size <= 1f) return
         val a = alpha.coerceIn(0f, 1f)
         val r = size * 0.36f
+        val glowR = (size * 0.62f).coerceAtLeast(1f)
         val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
-                cx, cy, size * 0.62f,
+                cx, cy, glowR,
                 Color.argb((80 * a).toInt(), 220, 228, 255),
                 Color.TRANSPARENT,
                 Shader.TileMode.CLAMP,
             )
         }
-        canvas.drawCircle(cx, cy, size * 0.62f, glow)
+        canvas.drawCircle(cx, cy, glowR, glow)
 
         val moon = Path().apply { addCircle(cx, cy, r, Path.Direction.CW) }
         val bite = Path().apply { addCircle(cx + r * 0.55f, cy - r * 0.38f, r * 0.86f, Path.Direction.CW) }

@@ -44,4 +44,12 @@ class CardNumbersTest {
         assertEquals("4111111111111111", CardNumbers.digitsOf("4111-1111 1111 1111"))
         assertEquals(19, CardNumbers.digitsOf("1".repeat(25)).length)
     }
+
+    @Test
+    fun ignoresNonAsciiUnicodeDigitsSafely() {
+        assertEquals("", CardNumbers.digitsOf("٠١٢٣٤٥٦٧٨٩"))
+        assertEquals("", CardNumbers.digitsOf("१२३४५६७८९०"))
+        assertFalse(CardNumbers.passesLuhn("٤١١١١١١١١١١١١١١١"))
+        assertEquals(CardNetwork.Unknown, CardNumbers.networkOf("४१११११११११११११११"))
+    }
 }

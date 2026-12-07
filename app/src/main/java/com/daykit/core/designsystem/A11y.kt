@@ -1,11 +1,12 @@
 package com.daykit.core.designsystem
 
+import android.app.UiModeManager
 import android.content.Context
 import android.database.ContentObserver
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import android.view.accessibility.AccessibilityManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
@@ -32,10 +33,12 @@ private fun isAnimatorDisabled(context: Context): Boolean = runCatching {
 }.getOrDefault(false)
 
 private fun isHighTextContrastEnabled(context: Context): Boolean = runCatching {
-    val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager ?: return false
-    val method = AccessibilityManager::class.java.getDeclaredMethod("isHighTextContrastEnabled")
-    method.isAccessible = true
-    (method.invoke(am) as? Boolean) == true
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        val uiMode = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager ?: return false
+        uiMode.contrast >= 0.5f
+    } else {
+        false
+    }
 }.getOrDefault(false)
 
 @Composable

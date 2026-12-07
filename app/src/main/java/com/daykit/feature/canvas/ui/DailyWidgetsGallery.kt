@@ -429,6 +429,8 @@ fun DailyWidgetsGallery(
                                                     } else if (!DeviceStepCounter.hasPermission(context) &&
                                                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                                                     ) {
+                                                        (context.applicationContext as? com.daykit.DayKitApplication)
+                                                            ?.container?.sensitiveKeyManager?.expectingActivityResult = true
                                                         stepPermissionLauncher.launch(
                                                             Manifest.permission.ACTIVITY_RECOGNITION,
                                                         )

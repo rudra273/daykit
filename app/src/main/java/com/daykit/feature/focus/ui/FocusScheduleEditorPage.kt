@@ -52,6 +52,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.foundation.text.KeyboardOptions
 import com.daykit.core.designsystem.Spacing
 import com.daykit.core.designsystem.components.AppCard
+import com.daykit.core.designsystem.components.AppTextButton
 import com.daykit.core.designsystem.components.AppTextField
 import com.daykit.core.designsystem.components.AppTopBar
 import com.daykit.core.designsystem.components.SecondaryButton
@@ -86,6 +87,7 @@ fun FocusScheduleEditorPage(
     existing: FocusSchedule?,
     groups: List<FocusGroup>,
     onSave: (FocusScheduleDraft) -> Unit,
+    onDelete: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onCreateSet: (onCreated: (groupId: String) -> Unit) -> Unit,
 ) {
@@ -104,6 +106,7 @@ fun FocusScheduleEditorPage(
     var pickingStart by remember { mutableStateOf(false) }
     var pickingEnd by remember { mutableStateOf(false) }
     var confirmStrict by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
 
     BackHandler { onDismiss() }
 
@@ -251,6 +254,18 @@ fun FocusScheduleEditorPage(
                         )
                     }
                 }
+
+                if (existing != null && onDelete != null) {
+                    item("delete") {
+                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            AppTextButton(
+                                text = "Delete routine",
+                                color = MaterialTheme.extendedColors.danger,
+                                onClick = { confirmDelete = true },
+                            )
+                        }
+                    }
+                }
             }
 
             Row(
@@ -328,6 +343,31 @@ fun FocusScheduleEditorPage(
             },
             dismissButton = {
                 TextButton(onClick = { confirmStrict = false }) {
+                    Text("Cancel", color = MaterialTheme.extendedColors.textMuted)
+                }
+            },
+        )
+    }
+    if (confirmDelete && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            containerColor = MaterialTheme.extendedColors.card,
+            shape = MaterialTheme.shapes.large,
+            title = { Text("Delete routine?", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Text(
+                    text = "This removes the schedule and cancels its upcoming alarms.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.extendedColors.textMuted,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = false; onDelete() }) {
+                    Text("Delete", color = MaterialTheme.extendedColors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
                     Text("Cancel", color = MaterialTheme.extendedColors.textMuted)
                 }
             },

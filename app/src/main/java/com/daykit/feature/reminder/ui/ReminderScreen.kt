@@ -181,7 +181,6 @@ fun ReminderScreen(
             onSave = { title, scheduledAtMillis, recurrence ->
                 errors.launchGuarded(
                     failureMessage = "Couldn't save that reminder.",
-                    onFailure = { addOpen = false },
                 ) {
                     container.reminderRepository.addReminder(title, scheduledAtMillis, recurrence)
                     requestNotificationPermissionIfNeeded(context as? Activity)
@@ -200,7 +199,6 @@ fun ReminderScreen(
             onSave = { title, scheduledAtMillis, recurrence ->
                 errors.launchGuarded(
                     failureMessage = "Couldn't save your changes.",
-                    onFailure = { editReminder = null },
                 ) {
                     val updated = container.reminderRepository
                         .updateReminder(editing.reminderId, title, scheduledAtMillis, recurrence)
@@ -281,15 +279,18 @@ private fun ReminderContent(
     }
 
     val now = System.currentTimeMillis()
-    val active = reminders.filter { !it.completed && !it.paused }.sortedBy { it.scheduledAtMillis }
-    val paused = reminders.filter { !it.completed && it.paused }.sortedBy { it.scheduledAtMillis }
+    val effectiveMillis: (Reminder) -> Long = {
+        it.pendingOccurrenceMillis ?: it.snoozedUntilMillis ?: it.scheduledAtMillis
+    }
+    val active = reminders.filter { !it.completed && !it.paused }.sortedBy(effectiveMillis)
+    val paused = reminders.filter { !it.completed && it.paused }.sortedBy(effectiveMillis)
     val completed = reminders.filter { it.completed }.sortedByDescending { it.scheduledAtMillis }
     val startOfTomorrow = LocalDate.now().plusDays(1)
         .atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
 
-    val overdue = active.filter { it.scheduledAtMillis < now }
-    val today = active.filter { it.scheduledAtMillis in now until startOfTomorrow }
-    val upcoming = active.filter { it.scheduledAtMillis >= startOfTomorrow }
+    val overdue = active.filter { effectiveMillis(it) < now }
+    val today = active.filter { effectiveMillis(it) in now until startOfTomorrow }
+    val upcoming = active.filter { effectiveMillis(it) >= startOfTomorrow }
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -476,9 +477,19 @@ private fun ReminderRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val displayMillis = if (!reminder.completed && !reminder.paused) {
+                    reminder.pendingOccurrenceMillis ?: reminder.snoozedUntilMillis ?: reminder.scheduledAtMillis
+                } else {
+                    reminder.scheduledAtMillis
+                }
+                val statePrefix = when {
+                    reminder.paused -> "Paused · "
+                    reminder.snoozedUntilMillis != null && reminder.pendingOccurrenceMillis == null -> "Snoozed · "
+                    else -> ""
+                }
                 Text(
-                    text = (if (reminder.paused) "Paused · " else "") +
-                        "${relativeText(reminder.scheduledAtMillis)} · ${reminder.scheduledAtMillis.toAbsoluteText()}" +
+                    text = statePrefix +
+                        "${relativeText(displayMillis)} · ${displayMillis.toAbsoluteText()}" +
                         (reminder.recurrence?.let { "\n${it.describe()}" } ?: ""),
                     style = MaterialTheme.typography.bodySmall,
                     color = if (accentDanger) MaterialTheme.colorScheme.error else MaterialTheme.extendedColors.textMuted,

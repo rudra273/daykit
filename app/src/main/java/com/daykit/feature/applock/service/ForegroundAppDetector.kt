@@ -71,10 +71,22 @@ class ForegroundAppDetector(
                     )
                 }
 
-                UsageEvents.Event.MOVE_TO_BACKGROUND,
+                UsageEvents.Event.MOVE_TO_BACKGROUND -> {
+                    if (foregroundApp?.packageName == event.packageName) {
+                        foregroundApp = null
+                    }
+                }
+
                 UsageEvents.Event.ACTIVITY_PAUSED,
                 UsageEvents.Event.ACTIVITY_STOPPED -> {
-                    if (foregroundApp?.packageName == event.packageName) {
+                    // Only clear when the paused/stopped activity matches the currently resumed
+                    // activity (or className is absent) so intra-app activity transitions do not
+                    // falsely null out the foreground app.
+                    val current = foregroundApp
+                    if (current != null &&
+                        current.packageName == event.packageName &&
+                        (current.className == null || event.className == null || current.className == event.className)
+                    ) {
                         foregroundApp = null
                     }
                 }

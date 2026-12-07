@@ -1,21 +1,29 @@
 package com.daykit.feature.notes.data
 
+import com.daykit.core.backup.BackupLimits
 import com.daykit.core.data.RecentlyDeleted
 import com.daykit.core.security.CipherPayload
 import com.daykit.core.security.SensitiveDataLockedException
 import com.daykit.core.security.ValueCipher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import java.util.UUID
 
 class SecureNoteRepository(
     private val dao: SecureNoteDao,
     private val cipher: ValueCipher,
+    private val unlockedFlow: Flow<Boolean> = flowOf(true),
 ) {
     fun observeNotes(): Flow<List<SecureNote>> {
-        return dao.observeAll().map { entities ->
-            entities.mapNotNull { entity -> entity.toDomainOrNull() }
+        return combine(dao.observeAll(), unlockedFlow) { entities, unlocked ->
+            if (!unlocked) {
+                emptyList()
+            } else {
+                entities.mapNotNull { entity -> entity.toDomainOrThrowIfLocked() }
+            }
         }.catch { error ->
             // See KeyStoreRepository.observeEntries: swallow the locked-key race
             // instead of crashing while the unlock gate takes over.
@@ -79,8 +87,12 @@ class SecureNoteRepository(
     }
 
     fun observeTrash(): Flow<List<SecureNote>> {
-        return dao.observeTrash().map { entities ->
-            entities.mapNotNull { entity -> entity.toDomainOrNull() }
+        return combine(dao.observeTrash(), unlockedFlow) { entities, unlocked ->
+            if (!unlocked) {
+                emptyList()
+            } else {
+                entities.mapNotNull { entity -> entity.toDomainOrThrowIfLocked() }
+            }
         }.catch { error ->
             if (error is SensitiveDataLockedException) emit(emptyList()) else throw error
         }
@@ -95,18 +107,25 @@ class SecureNoteRepository(
         dao.trashedBefore(RecentlyDeleted.purgeCutoff(nowMillis)).forEach { deleteNoteForever(it) }
     }
 
-    /** Emits the decrypted images for every note, keyed by noteId. */
+    /** Emits the decrypted images for every live note, keyed by noteId. */
     fun observeImagesByNote(): Flow<Map<String, List<SecureNoteImage>>> {
-        return dao.observeAllImages().map { entities ->
-            entities.mapNotNull { it.toImageOrNull() }
-                .groupBy { it.noteId }
+        return combine(dao.observeAllImages(), unlockedFlow) { entities, unlocked ->
+            if (!unlocked) {
+                emptyMap()
+            } else {
+                entities.mapNotNull { it.toImageOrThrowIfLocked() }
+                    .groupBy { it.noteId }
+            }
         }.catch { error ->
             if (error is SensitiveDataLockedException) emit(emptyMap()) else throw error
         }
     }
 
+    /** Count of images attached to live notes without loading image BLOBs into RAM. */
+    suspend fun countLiveImages(): Int = dao.countLiveImages()
+
     suspend fun getImages(noteId: String): List<SecureNoteImage> {
-        return dao.getImagesForNote(noteId).mapNotNull { it.toImageOrNull() }
+        return dao.getImagesForNote(noteId).mapNotNull { it.toImageOrThrowIfLocked() }
     }
 
     suspend fun addImage(noteId: String, bytes: ByteArray) {
@@ -130,8 +149,8 @@ class SecureNoteRepository(
         dao.deleteImageById(imageId)
     }
 
-    private fun SecureNoteImageEntity.toImageOrNull(): SecureNoteImage? {
-        return runCatching {
+    private fun SecureNoteImageEntity.toImageOrThrowIfLocked(): SecureNoteImage? {
+        val result = runCatching {
             SecureNoteImage(
                 imageId = imageId,
                 noteId = noteId,
@@ -139,11 +158,15 @@ class SecureNoteRepository(
                 position = position,
                 createdAtMillis = createdAtMillis,
             )
-        }.getOrNull()
+        }
+        val error = result.exceptionOrNull()
+        if (error is SensitiveDataLockedException) throw error
+        return result.getOrNull()
     }
 
+    /** Returns every live note, propagating [SensitiveDataLockedException] so exports never write empty backups. */
     suspend fun exportRecords(): List<SecureNoteBackupRecord> {
-        return dao.getAll().mapNotNull { entity -> entity.toDomainOrNull() }
+        return dao.getAll().mapNotNull { entity -> entity.toDomainOrThrowIfLocked() }
             .map { note ->
                 SecureNoteBackupRecord(
                     noteId = note.noteId,
@@ -157,10 +180,42 @@ class SecureNoteRepository(
             }
     }
 
+    /**
+     * Exports images attached to live notes, bounded by [BackupLimits.MAX_VAULT_BYTES]
+     * so total backup size stays within the in-memory envelope budget.
+     */
+    suspend fun exportImagesForBackup(noteIds: Set<String>): List<SecureNoteImageBackupRecord> {
+        var remaining = BackupLimits.MAX_VAULT_BYTES.toLong()
+        return buildList {
+            noteIds.forEach { noteId ->
+                dao.getImagesForNote(noteId).forEach { entity ->
+                    val image = entity.toImageOrThrowIfLocked() ?: return@forEach
+                    if (image.bytes.size.toLong() <= remaining) {
+                        remaining -= image.bytes.size.toLong()
+                        add(
+                            SecureNoteImageBackupRecord(
+                                imageId = image.imageId,
+                                noteId = image.noteId,
+                                bytes = image.bytes,
+                                position = image.position,
+                                createdAtMillis = image.createdAtMillis,
+                            ),
+                        )
+                    } else {
+                        image.bytes.fill(0)
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun importRecords(records: List<SecureNoteBackupRecord>) {
         records.forEach { record ->
             val existing = dao.getByNoteId(record.noteId)
-            if (existing == null || record.updatedAtMillis > existing.updatedAtMillis) {
+            if (existing == null ||
+                existing.deletedAtMillis != null ||
+                record.updatedAtMillis > existing.updatedAtMillis
+            ) {
                 dao.upsert(
                     encryptedEntity(
                         id = existing?.id ?: 0,
@@ -174,6 +229,25 @@ class SecureNoteRepository(
                     ),
                 )
             }
+        }
+    }
+
+    suspend fun importImages(images: List<SecureNoteImageBackupRecord>) {
+        images.forEach { image ->
+            if (image.bytes.isEmpty()) return@forEach
+            if (dao.getImageById(image.imageId) != null) return@forEach
+            val payload = cipher.encryptBytes(image.bytes, aad = AAD_IMAGE)
+            dao.upsertImage(
+                SecureNoteImageEntity(
+                    id = 0,
+                    imageId = image.imageId,
+                    noteId = image.noteId,
+                    imageCiphertext = payload.ciphertext,
+                    imageIv = payload.iv,
+                    position = image.position,
+                    createdAtMillis = image.createdAtMillis,
+                ),
+            )
         }
     }
 
@@ -205,8 +279,8 @@ class SecureNoteRepository(
         )
     }
 
-    private fun SecureNoteEntity.toDomainOrNull(): SecureNote? {
-        return runCatching {
+    private fun SecureNoteEntity.toDomainOrThrowIfLocked(): SecureNote? {
+        val result = runCatching {
             SecureNote(
                 id = id,
                 noteId = noteId,
@@ -218,7 +292,10 @@ class SecureNoteRepository(
                 updatedAtMillis = updatedAtMillis,
                 deletedAtMillis = deletedAtMillis,
             )
-        }.getOrNull()
+        }
+        val error = result.exceptionOrNull()
+        if (error is SensitiveDataLockedException) throw error
+        return result.getOrNull()
     }
 
     private fun cleanLabels(labels: String): String {
@@ -246,4 +323,12 @@ data class SecureNoteBackupRecord(
     val version: Int,
     val createdAtMillis: Long,
     val updatedAtMillis: Long,
+)
+
+data class SecureNoteImageBackupRecord(
+    val imageId: String,
+    val noteId: String,
+    val bytes: ByteArray,
+    val position: Int,
+    val createdAtMillis: Long,
 )

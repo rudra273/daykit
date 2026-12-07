@@ -172,7 +172,8 @@ internal fun <T : Any> rememberPinGatedChange(
     val scope = rememberCoroutineScope()
     var pending by remember { mutableStateOf<T?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    val credentialKind = remember { container.credentialRepository.credentialKind() }
+    // Re-read on each composition so switching PIN <-> Password immediately updates the prompt.
+    val credentialKind = container.credentialRepository.credentialKind()
 
     pending?.let { value ->
         ConfirmPinSheet(

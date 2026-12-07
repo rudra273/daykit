@@ -52,7 +52,9 @@ class GoogleDriveBackupClient {
             createdAtMillis = createdAt.toEpochMilli(),
             payloadVersion = payloadVersion,
         )
-        val deletedCount = pruneBackups(accessToken = accessToken, retainCount = retainCount)
+        val deletedCount = runCatching {
+            pruneBackups(accessToken = accessToken, retainCount = retainCount)
+        }.getOrDefault(0)
         return DriveUploadResult(file = file, deletedOldBackups = deletedCount)
     }
 
@@ -121,17 +123,22 @@ class GoogleDriveBackupClient {
             .put("parents", JSONArray().put(folderId))
             .put("appProperties", appProperties)
 
+        val bodyBytes = buildString {
+            append("--").append(boundary).append("\r\n")
+            append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
+            append(metadata.toString()).append("\r\n")
+            append("--").append(boundary).append("\r\n")
+            append("Content-Type: ").append(BACKUP_MIME_TYPE).append("\r\n\r\n")
+            append(encryptedBackup).append("\r\n")
+            append("--").append(boundary).append("--")
+        }.toByteArray(Charsets.UTF_8)
+
         val connection = URL("$DRIVE_UPLOAD_URL?uploadType=multipart&fields=${FILE_FIELDS.urlEncoded()}")
             .openDriveConnection(accessToken, "POST", "multipart/related; boundary=$boundary")
         connection.doOutput = true
-        OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { writer ->
-            writer.append("--").append(boundary).append("\r\n")
-            writer.append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
-            writer.append(metadata.toString()).append("\r\n")
-            writer.append("--").append(boundary).append("\r\n")
-            writer.append("Content-Type: ").append(BACKUP_MIME_TYPE).append("\r\n\r\n")
-            writer.append(encryptedBackup).append("\r\n")
-            writer.append("--").append(boundary).append("--")
+        connection.setFixedLengthStreamingMode(bodyBytes.size)
+        connection.outputStream.use { out ->
+            out.write(bodyBytes)
         }
         return connection.readJson().toDriveBackupFile()
             ?: DriveBackupFile(
@@ -184,8 +191,12 @@ class GoogleDriveBackupClient {
         method: String,
         contentType: String? = null,
     ): HttpURLConnection {
+        require(protocol == "https") { "Google Drive requests must use HTTPS" }
         return (openConnection() as HttpURLConnection).apply {
             requestMethod = method
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            instanceFollowRedirects = false
             setRequestProperty("Authorization", "Bearer $accessToken")
             setRequestProperty("Accept", "application/json")
             contentType?.let { setRequestProperty("Content-Type", it) }
@@ -206,16 +217,20 @@ class GoogleDriveBackupClient {
     }
 
     private fun HttpURLConnection.readTextBody(): String {
-        val code = responseCode
-        val body = if (code in 200..299) {
-            inputStream?.use(BackupLimits::readEnvelope).orEmpty()
-        } else {
-            errorStream?.use { BackupLimits.readBounded(it, 64 * 1024, "Drive error response too large").toString(Charsets.UTF_8) }.orEmpty()
+        return try {
+            val code = responseCode
+            val body = if (code in 200..299) {
+                inputStream?.use(BackupLimits::readEnvelope).orEmpty()
+            } else {
+                errorStream?.use { BackupLimits.readBounded(it, 64 * 1024, "Drive error response too large").toString(Charsets.UTF_8) }.orEmpty()
+            }
+            if (code !in 200..299) {
+                error("Drive request failed ($code): ${body.ifBlank { responseMessage }}")
+            }
+            body
+        } finally {
+            disconnect()
         }
-        if (code !in 200..299) {
-            error("Drive request failed ($code): ${body.ifBlank { responseMessage }}")
-        }
-        return body
     }
 
     private fun String.urlEncoded(): String = URLEncoder.encode(this, "UTF-8")
@@ -236,5 +251,7 @@ class GoogleDriveBackupClient {
         private const val DRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files"
         private const val DRIVE_UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files"
         private const val FILE_FIELDS = "id,name,createdTime,modifiedTime,size,appProperties"
+        private const val CONNECT_TIMEOUT_MS = 15_000
+        private const val READ_TIMEOUT_MS = 30_000
     }
 }

@@ -34,6 +34,38 @@ import kotlin.math.sqrt
  * Uses non-wakeup [AlarmManager.RTC] minute scheduling (never wakes Doze or requires
  * `SCHEDULE_EXACT_ALARM`) so clock widgets stay accurate while the screen is on with minimal battery impact.
  */
+/**
+ * Non-exported receiver for internal clock minute ticks and refresh intents so external apps
+ * cannot spam canvas widget redraws via the exported [AppWidgetProvider]s.
+ */
+class DailyCanvasWidgetActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val action = intent.action ?: return
+        if (action != BaseDailyCanvasWidgetProvider.ACTION_CLOCK_MINUTE_TICK &&
+            action != BaseDailyCanvasWidgetProvider.ACTION_REFRESH
+        ) return
+        val ordinal = intent.getIntExtra(BaseDailyCanvasWidgetProvider.EXTRA_WIDGET_TYPE, -1)
+        val type = DailyWidgetType.entries.getOrNull(ordinal) ?: return
+        val appCtx = context.applicationContext
+        val mgr = AppWidgetManager.getInstance(appCtx)
+        val provider: BaseDailyCanvasWidgetProvider = when (type) {
+            DailyWidgetType.SOLAR_ARC -> SolarArcWidgetProvider()
+            DailyWidgetType.RADIAL_DIAL_CLOCK -> RadialClockWidgetProvider()
+            DailyWidgetType.LIQUID_GLASS_CLOCK -> GlassClockWidgetProvider()
+            DailyWidgetType.STEPS_BAR_CHART -> StepsChartWidgetProvider()
+            DailyWidgetType.BENTO_BATTERY -> BatteryBentoWidgetProvider()
+            DailyWidgetType.BENTO_AGENDA -> AgendaBentoWidgetProvider()
+            DailyWidgetType.GLASS_WEATHER -> return
+        }
+        val ids = mgr.getAppWidgetIds(ComponentName(appCtx, provider::class.java))
+        if (ids.isNotEmpty()) {
+            provider.onUpdate(appCtx, mgr, ids)
+        } else if (type == DailyWidgetType.RADIAL_DIAL_CLOCK || type == DailyWidgetType.LIQUID_GLASS_CLOCK) {
+            provider.cancelMinuteTickPublic(appCtx)
+        }
+    }
+}
+
 abstract class BaseDailyCanvasWidgetProvider(
     private val widgetType: DailyWidgetType,
     private val bitmapWidth: Int,
@@ -84,16 +116,14 @@ abstract class BaseDailyCanvasWidgetProvider(
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         val action = intent.action ?: return
-        if (action == ACTION_CLOCK_MINUTE_TICK ||
-            action == Intent.ACTION_TIME_CHANGED ||
+        if (action == Intent.ACTION_TIME_CHANGED ||
             action == Intent.ACTION_TIMEZONE_CHANGED ||
             action == Intent.ACTION_DATE_CHANGED ||
             action == Intent.ACTION_BOOT_COMPLETED ||
             action == Intent.ACTION_MY_PACKAGE_REPLACED ||
             action == Intent.ACTION_BATTERY_CHANGED ||
             action == Intent.ACTION_POWER_CONNECTED ||
-            action == Intent.ACTION_POWER_DISCONNECTED ||
-            action == ACTION_REFRESH
+            action == Intent.ACTION_POWER_DISCONNECTED
         ) {
             val mgr = AppWidgetManager.getInstance(context)
             val ids = mgr.getAppWidgetIds(ComponentName(context, this::class.java))
@@ -106,8 +136,9 @@ abstract class BaseDailyCanvasWidgetProvider(
     }
 
     protected fun minuteTickPendingIntent(context: Context): PendingIntent {
-        val intent = Intent(context.applicationContext, this::class.java).apply {
+        val intent = Intent(context.applicationContext, DailyCanvasWidgetActionReceiver::class.java).apply {
             action = ACTION_CLOCK_MINUTE_TICK
+            putExtra(EXTRA_WIDGET_TYPE, widgetType.ordinal)
         }
         return PendingIntent.getBroadcast(
             context.applicationContext,
@@ -129,6 +160,8 @@ abstract class BaseDailyCanvasWidgetProvider(
         }
     }
 
+    internal fun cancelMinuteTickPublic(context: Context) = cancelMinuteTick(context)
+
     protected fun cancelMinuteTick(context: Context) {
         val alarm = context.applicationContext.getSystemService(AlarmManager::class.java) ?: return
         runCatching { alarm.cancel(minuteTickPendingIntent(context)) }
@@ -141,53 +174,57 @@ abstract class BaseDailyCanvasWidgetProvider(
     ) {
         val (renderW, renderH) = resolveBitmapSize(manager, appWidgetId)
         val bmp = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        val pad = 8f
-        val rect = RectF(pad, pad, renderW - pad, renderH - pad)
-        val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
+        try {
+            val canvas = Canvas(bmp)
+            val pad = 8f
+            val rect = RectF(pad, pad, renderW - pad, renderH - pad)
+            val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
 
-        when (widgetType) {
-            DailyWidgetType.SOLAR_ARC -> {
-                val state = DailyWidgetDataProvider.loadSolarArcState(context)
-                DailyWidgetRenderer.drawSolarArc(canvas, rect, state, overWallpaperBlur = false)
+            when (widgetType) {
+                DailyWidgetType.SOLAR_ARC -> {
+                    val state = DailyWidgetDataProvider.loadSolarArcState(context)
+                    DailyWidgetRenderer.drawSolarArc(canvas, rect, state, overWallpaperBlur = false)
+                }
+                DailyWidgetType.RADIAL_DIAL_CLOCK -> {
+                    DailyWidgetRenderer.drawRadialDialClock(canvas, rect, overWallpaperBlur = false)
+                }
+                DailyWidgetType.LIQUID_GLASS_CLOCK -> {
+                    DailyWidgetRenderer.drawLiquidGlassClock(canvas, rect, overWallpaperBlur = false)
+                }
+                DailyWidgetType.STEPS_BAR_CHART -> {
+                    val state = DailyWidgetDataProvider.loadStepsState(context)
+                    DailyWidgetRenderer.drawStepsBarChart(canvas, rect, state)
+                }
+                DailyWidgetType.BENTO_BATTERY -> {
+                    val state = DailyWidgetDataProvider.loadBatteryState(context)
+                    DailyWidgetRenderer.drawBentoBattery(canvas, rect, state, darkSurface = isDark)
+                }
+                DailyWidgetType.BENTO_AGENDA -> {
+                    val state = DailyWidgetDataProvider.loadAgendaState(context)
+                    DailyWidgetRenderer.drawBentoAgenda(canvas, rect, state, darkSurface = isDark)
+                }
+                DailyWidgetType.GLASS_WEATHER -> Unit
             }
-            DailyWidgetType.RADIAL_DIAL_CLOCK -> {
-                DailyWidgetRenderer.drawRadialDialClock(canvas, rect, overWallpaperBlur = false)
-            }
-            DailyWidgetType.LIQUID_GLASS_CLOCK -> {
-                DailyWidgetRenderer.drawLiquidGlassClock(canvas, rect, overWallpaperBlur = false)
-            }
-            DailyWidgetType.STEPS_BAR_CHART -> {
-                val state = DailyWidgetDataProvider.loadStepsState(context)
-                DailyWidgetRenderer.drawStepsBarChart(canvas, rect, state)
-            }
-            DailyWidgetType.BENTO_BATTERY -> {
-                val state = DailyWidgetDataProvider.loadBatteryState(context)
-                DailyWidgetRenderer.drawBentoBattery(canvas, rect, state, darkSurface = isDark)
-            }
-            DailyWidgetType.BENTO_AGENDA -> {
-                val state = DailyWidgetDataProvider.loadAgendaState(context)
-                DailyWidgetRenderer.drawBentoAgenda(canvas, rect, state, darkSurface = isDark)
-            }
-            DailyWidgetType.GLASS_WEATHER -> Unit
-        }
 
-        val launchIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pi = PendingIntent.getActivity(
-            context,
-            widgetType.ordinal + 500,
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+            val launchIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pi = PendingIntent.getActivity(
+                context,
+                widgetType.ordinal + 500,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
 
-        val views = RemoteViews(context.packageName, R.layout.widget_canvas_bitmap).apply {
-            setImageViewBitmap(R.id.daily_widget_canvas, bmp)
-            setOnClickPendingIntent(R.id.daily_widget_root, pi)
+            val views = RemoteViews(context.packageName, R.layout.widget_canvas_bitmap).apply {
+                setImageViewBitmap(R.id.daily_widget_canvas, bmp)
+                setOnClickPendingIntent(R.id.daily_widget_root, pi)
+            }
+            manager.updateAppWidget(appWidgetId, views)
+        } finally {
+            bmp.recycle()
         }
-        manager.updateAppWidget(appWidgetId, views)
     }
 
     protected fun resolveBitmapSize(manager: AppWidgetManager, appWidgetId: Int): Pair<Int, Int> {
@@ -215,9 +252,10 @@ abstract class BaseDailyCanvasWidgetProvider(
     companion object {
         const val ACTION_REFRESH = "com.daykit.feature.widget.ACTION_REFRESH_DAILY_WIDGET"
         const val ACTION_CLOCK_MINUTE_TICK = "com.daykit.feature.widget.ACTION_CLOCK_MINUTE_TICK"
+        const val EXTRA_WIDGET_TYPE = "extra_widget_type"
 
-        // Keep ARGB_8888 bitmaps safely under ~1.35 MB so RemoteViews Binder IPC never overflows.
-        private const val MAX_BITMAP_PIXELS = 340_000
+        // Keep ARGB_8888 bitmaps safely under ~800 KB so RemoteViews Binder IPC stays below the 1 MB limit.
+        private const val MAX_BITMAP_PIXELS = 200_000
 
         internal fun clampToBinderSafeBudget(width: Int, height: Int): Pair<Int, Int> {
             val safeW = width.coerceAtLeast(120)
@@ -394,59 +432,69 @@ class StepsChartWidgetProvider : BaseDailyCanvasWidgetProvider(
     ) {
         val (renderW, renderH) = resolveBitmapSize(manager, appWidgetId)
         val bmp = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        val pad = 8f
-        val rect = RectF(pad, pad, renderW - pad, renderH - pad)
-        val state = DailyWidgetDataProvider.loadStepsState(context)
-        DailyWidgetRenderer.drawStepsBarChart(canvas, rect, state)
+        try {
+            val canvas = Canvas(bmp)
+            val pad = 8f
+            val rect = RectF(pad, pad, renderW - pad, renderH - pad)
+            val state = DailyWidgetDataProvider.loadStepsState(context)
+            DailyWidgetRenderer.drawStepsBarChart(canvas, rect, state)
 
-        val openIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val openPi = PendingIntent.getActivity(
-            context,
-            710,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val openPi = PendingIntent.getActivity(
+                context,
+                710,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
 
-        val togglePi = PendingIntent.getBroadcast(
-            context,
-            711,
-            Intent(context, StepsWidgetActionReceiver::class.java).apply {
-                action = ACTION_TOGGLE_SESSION
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        val barViewIds = intArrayOf(
-            R.id.steps_bar_hit_0,
-            R.id.steps_bar_hit_1,
-            R.id.steps_bar_hit_2,
-            R.id.steps_bar_hit_3,
-            R.id.steps_bar_hit_4,
-            R.id.steps_bar_hit_5,
-            R.id.steps_bar_hit_6,
-        )
-
-        val views = RemoteViews(context.packageName, R.layout.widget_steps_session).apply {
-            setImageViewBitmap(R.id.steps_widget_canvas, bmp)
-            setOnClickPendingIntent(R.id.steps_hit_open, openPi)
-            setOnClickPendingIntent(R.id.steps_hit_toggle, togglePi)
-            barViewIds.forEachIndexed { index, viewId ->
-                val barPi = PendingIntent.getBroadcast(
+            // When ACTIVITY_RECOGNITION is missing, launch MainActivity directly via Activity PendingIntent
+            // so Android 14+ BAL restrictions do not silently block opening the app from a broadcast.
+            val togglePi = if (!DeviceStepCounter.hasPermission(context)) {
+                openPi
+            } else {
+                PendingIntent.getBroadcast(
                     context,
-                    720 + index,
+                    711,
                     Intent(context, StepsWidgetActionReceiver::class.java).apply {
-                        action = ACTION_SELECT_BAR
-                        putExtra(EXTRA_BAR_INDEX, index)
+                        action = ACTION_TOGGLE_SESSION
                     },
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
-                setOnClickPendingIntent(viewId, barPi)
             }
+
+            val barViewIds = intArrayOf(
+                R.id.steps_bar_hit_0,
+                R.id.steps_bar_hit_1,
+                R.id.steps_bar_hit_2,
+                R.id.steps_bar_hit_3,
+                R.id.steps_bar_hit_4,
+                R.id.steps_bar_hit_5,
+                R.id.steps_bar_hit_6,
+            )
+
+            val views = RemoteViews(context.packageName, R.layout.widget_steps_session).apply {
+                setImageViewBitmap(R.id.steps_widget_canvas, bmp)
+                setOnClickPendingIntent(R.id.steps_hit_open, openPi)
+                setOnClickPendingIntent(R.id.steps_hit_toggle, togglePi)
+                barViewIds.forEachIndexed { index, viewId ->
+                    val barPi = PendingIntent.getBroadcast(
+                        context,
+                        720 + index,
+                        Intent(context, StepsWidgetActionReceiver::class.java).apply {
+                            action = ACTION_SELECT_BAR
+                            putExtra(EXTRA_BAR_INDEX, index)
+                        },
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    setOnClickPendingIntent(viewId, barPi)
+                }
+            }
+            manager.updateAppWidget(appWidgetId, views)
+        } finally {
+            bmp.recycle()
         }
-        manager.updateAppWidget(appWidgetId, views)
     }
 
     companion object {
@@ -533,27 +581,31 @@ class AgendaBentoWidgetProvider : BaseDailyCanvasWidgetProvider(
     ) {
         val (renderW, renderH) = resolveBitmapSize(manager, appWidgetId)
         val bmp = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        val pad = 8f
-        val rect = RectF(pad, pad, renderW - pad, renderH - pad)
-        val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-        DailyWidgetRenderer.drawBentoAgenda(canvas, rect, state, darkSurface = isDark)
+        try {
+            val canvas = Canvas(bmp)
+            val pad = 8f
+            val rect = RectF(pad, pad, renderW - pad, renderH - pad)
+            val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+            DailyWidgetRenderer.drawBentoAgenda(canvas, rect, state, darkSurface = isDark)
 
-        val launchIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            val launchIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pi = PendingIntent.getActivity(
+                context,
+                DailyWidgetType.BENTO_AGENDA.ordinal + 500,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val views = RemoteViews(context.packageName, R.layout.widget_canvas_bitmap).apply {
+                setImageViewBitmap(R.id.daily_widget_canvas, bmp)
+                setOnClickPendingIntent(R.id.daily_widget_root, pi)
+            }
+            manager.updateAppWidget(appWidgetId, views)
+        } finally {
+            bmp.recycle()
         }
-        val pi = PendingIntent.getActivity(
-            context,
-            DailyWidgetType.BENTO_AGENDA.ordinal + 500,
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val views = RemoteViews(context.packageName, R.layout.widget_canvas_bitmap).apply {
-            setImageViewBitmap(R.id.daily_widget_canvas, bmp)
-            setOnClickPendingIntent(R.id.daily_widget_root, pi)
-        }
-        manager.updateAppWidget(appWidgetId, views)
     }
 
     companion object {

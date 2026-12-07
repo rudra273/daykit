@@ -36,8 +36,27 @@ interface SecureNoteDao {
 
     // --- Images ---
 
-    @Query("SELECT * FROM secure_note_images ORDER BY position ASC, createdAtMillis ASC")
+    @Query(
+        """
+        SELECT i.* FROM secure_note_images i
+        INNER JOIN secure_notes n ON i.noteId = n.noteId
+        WHERE n.deletedAtMillis IS NULL
+        ORDER BY i.position ASC, i.createdAtMillis ASC
+        """,
+    )
     fun observeAllImages(): Flow<List<SecureNoteImageEntity>>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM secure_note_images i
+        INNER JOIN secure_notes n ON i.noteId = n.noteId
+        WHERE n.deletedAtMillis IS NULL
+        """,
+    )
+    suspend fun countLiveImages(): Int
+
+    @Query("SELECT * FROM secure_note_images WHERE imageId = :imageId LIMIT 1")
+    suspend fun getImageById(imageId: String): SecureNoteImageEntity?
 
     @Query("SELECT * FROM secure_note_images WHERE noteId = :noteId ORDER BY position ASC, createdAtMillis ASC")
     suspend fun getImagesForNote(noteId: String): List<SecureNoteImageEntity>

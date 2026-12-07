@@ -250,6 +250,16 @@ fun WallpaperStudioSection(
     var previewBgBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var previewBlurBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var photoThumbBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            previewBgBitmap?.recycle()
+            previewBlurBitmap?.recycle()
+            photoThumbBitmap?.recycle()
+            previewBgBitmap = null
+            previewBlurBitmap = null
+            photoThumbBitmap = null
+        }
+    }
     LaunchedEffect(photoVersion, hasWallpaperPhoto, selectedPreset) {
         val preset = selectedPreset
         val nextBg = when {
@@ -273,9 +283,7 @@ fun WallpaperStudioSection(
         } else {
             null
         }
-        previewBgBitmap = nextBg
-        previewBlurBitmap = nextBlur
-        photoThumbBitmap = if (hasWallpaperPhoto) {
+        val nextThumb = if (hasWallpaperPhoto) {
             withContext(Dispatchers.IO) {
                 val file = WeatherPrefs.wallpaperPhotoFile(context)
                 if (file.exists()) {
@@ -286,6 +294,15 @@ fun WallpaperStudioSection(
         } else {
             null
         }
+        val oldBg = previewBgBitmap
+        val oldBlur = previewBlurBitmap
+        val oldThumb = photoThumbBitmap
+        previewBgBitmap = nextBg
+        previewBlurBitmap = nextBlur
+        photoThumbBitmap = nextThumb
+        if (oldBg !== nextBg) oldBg?.recycle()
+        if (oldBlur !== nextBlur) oldBlur?.recycle()
+        if (oldThumb !== nextThumb) oldThumb?.recycle()
     }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(

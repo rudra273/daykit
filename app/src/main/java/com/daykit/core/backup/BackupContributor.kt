@@ -31,14 +31,11 @@ object BackupToolKeys {
  * scheduled path cannot disagree.
  *
  * Every backup runs with the PIN-derived key held in memory, so Key Store and
- * Secure Notes are unconditional — they are the data a user is least able to
- * reconstruct. Dayflow's journal, mood, and sessions are included with them.
- * Expenses, Habits, and Vault files are opt-in and all default off;
- * Vault has its own toggle because its file blobs can make a backup very large.
- *
- * Focus blocks are unconditional too, but for a different reason: they are a few
- * bytes each, self-expiring, and a user who has locked themselves out of an app
- * on purpose should not silently get it back by restoring a backup.
+ * Secure Notes (with note images) are always included — they are the encrypted
+ * vault data a user is least able to reconstruct, and guarantee a backup is
+ * never empty. All other tools (Dayflow, Focus, Expenses, Habits, Reminders,
+ * App Lock selections, Event Light, App preferences, and Vault files) are
+ * explicit opt-in toggles controlled by the user in Backup & Restore.
  */
 fun includedBackupToolKeys(
     includeExpenses: Boolean,
@@ -48,11 +45,13 @@ fun includedBackupToolKeys(
     includeAppLock: Boolean = false,
     includeEventLight: Boolean = false,
     includeAppPreferences: Boolean = false,
+    includeDayflow: Boolean = false,
+    includeFocus: Boolean = false,
 ): Set<String> = buildSet {
     add(BackupToolKeys.KEY_STORE)
     add(BackupToolKeys.NOTES)
-    add(BackupToolKeys.FOCUS)
-    add(BackupToolKeys.DAYFLOW)
+    if (includeDayflow) add(BackupToolKeys.DAYFLOW)
+    if (includeFocus) add(BackupToolKeys.FOCUS)
     if (includeVault) add(BackupToolKeys.VAULT)
     if (includeExpenses) add(BackupToolKeys.EXPENSES)
     if (includeHabits) add(BackupToolKeys.HABITS)

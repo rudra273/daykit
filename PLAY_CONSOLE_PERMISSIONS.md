@@ -1,8 +1,10 @@
 # DayKit — Play Console Permission Justifications
 
 Ready-to-paste rationale for the Google Play **App content** declarations and the
-**Data safety** form. Package: `com.daykit`. All data is local-first; the only
-network use is user-initiated Google Drive backup of already-encrypted files.
+**Data safety** form. Package: `com.daykit`. All personal data is local-first;
+network access is used only for (1) user-initiated encrypted Google Drive backups
+and (2) optional Open-Meteo weather forecasts / city search when the user uses
+the Glass Weather widget or live wallpaper.
 
 ---
 
@@ -61,13 +63,34 @@ Both services run only while their feature is enabled and show an ongoing
 notification. No standard foreground-service type fits these uses, hence
 `specialUse`.
 
+### `BIND_ACCESSIBILITY_SERVICE` (Accessibility API — `DayKit Short Video Blocker`) — expect manual review
+**Feature:** Focus → Shorts tab (**DayKit Short Video Blocker**, optional, off by default).
+**Service Label in Android Settings:** `DayKit Short Video Blocker` (`com.daykit.feature.focus.service.ShortVideoBlockerService`).
+**Justification:** DayKit helps users manage screen time and reduce compulsive short-form video consumption without forcing them to block entire communication or educational apps. When a user explicitly opts into **DayKit Short Video Blocker** after reading the prominent in-app disclosure dialog and manually enabling **DayKit Short Video Blocker** in Android Accessibility Settings (*Settings → Accessibility → Installed apps → DayKit Short Video Blocker*), the service monitors only the user-selected supported apps (`com.google.android.youtube`, `com.instagram.android`, `com.facebook.katana`). It inspects visible view IDs/labels strictly on-device to detect when a Shorts or Reels full-screen player is active, counts daily short-video watch time against the user's chosen daily allowance, and performs a single Home-tab click or `GLOBAL_ACTION_BACK` when blocked or when the daily limit is reached—leaving normal feeds, search, and messages usable. No screen text, messages, credentials, or personal data are ever stored, logged, or transmitted off the device.
+**Reviewer notes (how to test):** Open DayKit → Focus → Shorts tab → tap **Open Accessibility Settings** → accept disclosure → in Android Settings open **Installed apps** → enable **DayKit Short Video Blocker** → return to DayKit, set YouTube Shorts to "Block all", then open YouTube and tap Shorts to verify automatic exit back to Home.
+
 ### `ACCESS_COARSE_LOCATION` (optional, foreground-only)
-**Feature:** Canvas — Glass Weather widget & live wallpaper.
+**Feature:** Canvas — Glass Weather widget, Solar Arc widget & DayKit Live Canvas wallpaper.
 **Justification:** Requested only when the user taps "Use current location" in
-Canvas -> Daily Widgets to detect their city and fetch live local weather from
-Open-Meteo. City-level coarse location only; never collected in the background,
+Canvas → Daily Widgets to detect their city and fetch live local weather from
+Open-Meteo (with city-name lookup via Android Geocoder). Coordinates are rounded
+to city-level accuracy (~1 km), never collected in the background for tracking,
 never shared for ads, and users can search and pick a city manually without
-granting this permission.
+granting this permission. Periodic weather refreshes stop automatically when no
+weather widget or weather live wallpaper is active.
+
+### `ACTIVITY_RECOGNITION` (optional)
+**Feature:** Canvas — Steps Tracker home-screen widget & live-wallpaper step counter.
+**Justification:** Requested only when the user taps the Steps Tracker widget or
+enables step tracking in Canvas → Daily Widgets. Reads the device's hardware
+step counter sensor to show daily steps and walk/run sessions locally on the
+device. Step counts never leave the device and are not included in backups.
+
+### `SET_WALLPAPER` (standard / optional)
+**Feature:** Canvas — Wallpaper Studio & DayKit Live Canvas.
+**Justification:** Used only when the user taps "Apply wallpaper" inside Wallpaper
+Studio to set a procedural/photo wallpaper or open the system Live Wallpaper
+chooser for DayKit Live Canvas.
 
 ### Device Admin (`BIND_DEVICE_ADMIN`) — NOT in the first production release
 Anti-theft protection (device admin + Settings locked behind the PIN) is switched
@@ -122,39 +145,52 @@ reminders still arrive as normal high-priority notifications.
 
 ### `USE_BIOMETRIC`, `POST_NOTIFICATIONS`, `INTERNET`, `HIDE_OVERLAY_WINDOWS`
 Standard permissions. Biometric = optional unlock for locked tools.
-Notifications = reminders/habits/app alerts (user-enabled). Internet = Google
-Drive backup/restore only. Hide overlay windows = while a PIN or password prompt
-is on screen, DayKit hides other apps' overlays so they cannot draw a fake
-keypad over it (normal permission, granted at install, no declaration needed).
+Notifications = reminders/habits/focus/optional Event Light alerts (user-enabled).
+Internet = user-initiated Google Drive encrypted backup/restore and optional
+Open-Meteo weather forecast/city search. Hide overlay windows = while a PIN or
+password prompt is on screen, DayKit hides other apps' overlays so they cannot
+draw a fake keypad over it (normal permission, granted at install, no declaration needed).
 
 ---
 
 ## 2. Data safety form — summary answers
 
-**Data collected / shared with third parties:** None for advertising or
-analytics. No advertising ID. No data sold.
+**Data collected / shared with third parties:** None for advertising, analytics,
+or profiling. No advertising ID. No data sold.
+- **Approximate location (ephemeral, optional, user-initiated):** If the user
+  enables the Glass Weather widget / live wallpaper and taps "Use current location"
+  (or picks a city), rounded city-level coordinates (~1 km) are sent over HTTPS
+  to **Open-Meteo** (`api.open-meteo.com`) to fetch local forecasts and to Android
+  Geocoder to resolve the city name. Not stored on any DayKit server and not
+  linked to user identity. Declare under Play Data Safety: *Location → Approximate
+  location* — Collected: Yes (optional, ephemeral, App functionality only), Shared: No.
+- **Google Account email (local / optional):** Stored locally in encrypted
+  settings only if the user connects Google Drive backup.
 
 **Data handling:**
-- All user content (Key Store, Secure Notes, Expenses, Habits, App Lock list,
-  File Vault media) is stored locally, encrypted (SQLCipher DB; File Vault files
-  AES-256-GCM with per-file keys; Key Store, Notes and vault keys additionally
+- All user content (Key Store, Secure Notes with images, Dayflow journals/moods/
+  wellness logs, Expenses, Habits, Reminders, Focus rules, App Lock list, File
+  Vault media) is stored locally, encrypted (SQLCipher DB; File Vault files
+  AES-256-GCM with per-file keys; Key Store, Notes, and vault keys additionally
   under a key derived from the user's PIN/password).
-- The only data that leaves the device is an **encrypted backup file** the user
-  chooses to upload to **their own Google Drive**. It is encrypted on-device with
-  a user-chosen password before upload; DayKit uploads no plaintext content.
-- Google account email is stored locally to identify the Drive backup account.
+- User-created personal data leaves the device only as an **encrypted backup file**
+  when the user chooses to upload to **their own Google Drive** (or save locally).
+  Key Store and Secure Notes are included; Dayflow, Focus, Expenses, Habits,
+  Reminders, App Lock selections, Event Light, preferences, and File Vault are
+  all opt-in toggles (off by default). DayKit uploads no plaintext content.
 
-**Encryption in transit:** Yes (Google Drive APIs over HTTPS).
-**Encryption at rest:** Yes (see above).
+**Encryption in transit:** Yes (Google Drive APIs and Open-Meteo over HTTPS).
+**Encryption at rest:** Yes (SQLCipher + Android Keystore + Argon2id/PIN-derived MSK).
 **Data deletion:** User can delete data in-app, clear app data, or uninstall.
-Deleted notes, Key Store entries and vault files go to an on-device "Recently
+Deleted notes, Key Store entries, and vault files go to an on-device "Recently
 deleted" bin (still encrypted) and are erased for good after 30 days, or
 immediately if the user empties the bin.
 Drive backup files are deleted by the user from their Drive (or via retention,
 which keeps only recent backups).
 
-**Account / third-party:** Google Sign-In + Google Drive API (scope limited to
-app-created backup files) for the optional backup feature.
+**Account / third-party:** Google Sign-In + Google Drive API (`drive.file` scope
+limited to app-created backup files) for optional encrypted backups; Open-Meteo
+public weather API for optional weather widgets.
 
 ---
 
@@ -162,10 +198,10 @@ app-created backup files) for the optional backup feature.
 - [ ] Release keystore created and `local.properties` signing vars filled in.
 - [ ] `./gradlew :app:bundleRelease` (AAB) or `assembleRelease` produces a signed artifact.
 - [ ] Privacy policy URL live: https://rosmox.com/products/daykit/privacy-policy
-      (website copy must match the in-app `PrivacyPolicyScreen` text)
-- [ ] Data safety form completed per section 2.
+      (website copy updated to match `PrivacyPolicyScreen.kt`, including `DayKit Short Video Blocker` Accessibility disclosure, `ACTIVITY_RECOGNITION`, Dayflow, and Open-Meteo).
+- [ ] Data safety form completed per section 2 (including optional ephemeral Approximate location for Open-Meteo).
 - [ ] Permission declarations submitted per section 1 (expect manual review for
-      special-use FGS + full-screen intent + usage access).
+      AccessibilityService + special-use FGS + full-screen intent + usage access; attach Short Video Blocker demo video).
 - [ ] Android OAuth client for the **Play app signing** SHA-1 added in Google Cloud,
       and the OAuth consent screen published to "In production".
-- [ ] `versionCode` / `versionName` bumped as intended (currently 11 / "1.1.1").
+- [ ] `versionCode` / `versionName` bumped as intended (now `14` / `"1.3.0"`).

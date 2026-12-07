@@ -63,49 +63,90 @@ class FocusScheduleRepository(
         return id
     }
 
+    fun hasLiveStrictWindow(scheduleId: String, nowMillis: Long = System.currentTimeMillis()): Boolean =
+        cache.getArmed().any {
+            it.scheduleId == scheduleId && it.strict && nowMillis in it.startMillis until it.endMillis
+        }
+
+    fun hasLiveStrictWindowForGroup(groupId: String, nowMillis: Long = System.currentTimeMillis()): Boolean =
+        cache.getArmed().any {
+            it.groupId == groupId && it.strict && nowMillis in it.startMillis until it.endMillis
+        }
+
     suspend fun setEnabled(scheduleId: String, enabled: Boolean) {
+        if (!enabled && hasLiveStrictWindow(scheduleId)) return
         dao.setEnabled(scheduleId, enabled, System.currentTimeMillis())
     }
 
-    suspend fun deleteSchedule(scheduleId: String) = dao.deleteSchedule(scheduleId)
+    suspend fun deleteSchedule(scheduleId: String) {
+        if (hasLiveStrictWindow(scheduleId)) return
+        dao.deleteSchedule(scheduleId)
+    }
 
-    suspend fun deleteSchedulesForGroup(groupId: String) = dao.deleteSchedulesForGroup(groupId)
+    suspend fun deleteSchedulesForGroup(groupId: String) {
+        if (hasLiveStrictWindowForGroup(groupId)) return
+        dao.deleteSchedulesForGroup(groupId)
+    }
 
     /**
      * Recomputes the prefs projection from the current Room state and returns
      * the armed occurrences, newest arming first.
      *
-     * A currently-running window is preserved rather than recomputed: if a
-     * session is live, re-projecting to its *next* occurrence would un-block the
-     * apps mid-session. Ended-early windows are likewise kept as-is until they
-     * fall out of the current time range.
+     * A currently-running window is preserved while its routine remains enabled
+     * (or always if strict — strict routines cannot be cancelled mid-session).
+     * Disabled or deleted flexible routines are dropped immediately.
      */
     suspend fun reproject(now: LocalDateTime = LocalDateTime.now()): List<ArmedSchedule> {
         val nowMillis = FocusRecurrence.toEpochMillis(now)
-        val live = cache.getArmed().filter { nowMillis in it.startMillis until it.endMillis }
+        val enabledSchedules = dao.getEnabledSchedules()
+        val enabledIds = enabledSchedules.map { it.scheduleId }.toSet()
+
+        val live = cache.getArmed().filter { armed ->
+            nowMillis in armed.startMillis until armed.endMillis &&
+                (armed.strict || armed.scheduleId in enabledIds)
+        }
         val liveIds = live.map { it.scheduleId }.toSet()
 
         val groups = groupDao.getGroups().associateBy { it.groupId }
-        val upcoming = dao.getEnabledSchedules().mapNotNull { entity ->
+        val upcoming = enabledSchedules.mapNotNull { entity ->
             if (entity.scheduleId in liveIds) return@mapNotNull null
             val group = groups[entity.groupId] ?: return@mapNotNull null
             val packages = group.toGroup().packageNames
             if (packages.isEmpty()) return@mapNotNull null
-            val start = FocusRecurrence.nextStart(
+
+            val activePair = FocusRecurrence.activeWindow(
                 now = now,
                 daysMask = entity.daysMask,
                 startHour = entity.startHour,
                 startMinute = entity.startMinute,
-            ) ?: return@mapNotNull null
+                endHour = entity.endHour,
+                endMinute = entity.endMinute,
+            )?.takeIf { (activeStart, _) ->
+                !cache.isEndedEarly(entity.scheduleId, FocusRecurrence.toEpochMillis(activeStart))
+            }
+
+            val (start, end) = activePair ?: run {
+                val nextStart = FocusRecurrence.nextStart(
+                    now = now,
+                    daysMask = entity.daysMask,
+                    startHour = entity.startHour,
+                    startMinute = entity.startMinute,
+                ) ?: return@mapNotNull null
+                nextStart to FocusRecurrence.endFor(nextStart, entity.endHour, entity.endMinute)
+            }
+
+            val startMillis = FocusRecurrence.toEpochMillis(start)
+            val endMillis = FocusRecurrence.toEpochMillis(end)
+            // Guard against DST spring-forward collapsing a short window to zero/negative length.
+            if (endMillis <= startMillis) return@mapNotNull null
+
             ArmedSchedule(
                 scheduleId = entity.scheduleId,
                 groupId = entity.groupId,
                 label = entity.label.ifBlank { group.name },
                 packageNames = packages,
-                startMillis = FocusRecurrence.toEpochMillis(start),
-                endMillis = FocusRecurrence.toEpochMillis(
-                    FocusRecurrence.endFor(start, entity.endHour, entity.endMinute),
-                ),
+                startMillis = startMillis,
+                endMillis = endMillis,
                 strict = entity.strict,
             )
         }

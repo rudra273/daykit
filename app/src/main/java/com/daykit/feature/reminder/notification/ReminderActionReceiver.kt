@@ -3,10 +3,11 @@ package com.daykit.feature.reminder.notification
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import androidx.core.app.NotificationManagerCompat
+import android.util.Log
 import com.daykit.DayKitApplication
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 class ReminderActionReceiver : BroadcastReceiver() {
@@ -17,7 +18,7 @@ class ReminderActionReceiver : BroadcastReceiver() {
         if (reminderId.isBlank()) return
 
         val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val repository = (context.applicationContext as DayKitApplication).container.reminderRepository
                 val occurrence = intent.getLongExtra(EXTRA_OCCURRENCE, Long.MIN_VALUE)
@@ -36,6 +37,8 @@ class ReminderActionReceiver : BroadcastReceiver() {
                         }
                     }
                 }
+            } catch (error: Exception) {
+                Log.w("ReminderAction", "Could not handle reminder action $action", error)
             } finally {
                 pendingResult.finish()
             }

@@ -93,7 +93,7 @@ class HabitRepository(
         minutes: Int,
         progressCount: Int,
         completed: Boolean,
-        note: String,
+        note: String? = null,
     ) {
         val now = System.currentTimeMillis()
         val existing = dao.getDailyLog(habitId, date.toString())
@@ -107,7 +107,7 @@ class HabitRepository(
                 progressCount = progressCount.coerceAtLeast(0),
                 completed = completed,
                 relapse = false,
-                note = note.trim(),
+                note = note?.trim() ?: existing?.note.orEmpty(),
                 createdAtMillis = existing?.createdAtMillis ?: now,
                 updatedAtMillis = now,
             ),
@@ -131,6 +131,11 @@ class HabitRepository(
             ),
         )
     }
+
+    suspend fun getHabit(habitId: String): Habit? = dao.getHabit(habitId)?.toDomain()
+
+    suspend fun isCompletedOn(habitId: String, date: LocalDate): Boolean =
+        dao.getDailyLog(habitId, date.toString())?.completed == true
 
     suspend fun deleteHabit(habitId: String) {
         dao.deleteLogsForHabit(habitId)

@@ -149,15 +149,17 @@ internal fun WeekBarChart(
                 drawRoundRect(track, Offset(left, 0f), Size(barWidth, size.height), radius)
                 val h = size.height * (value / max).coerceIn(0f, 1f) * entrance
                 if (h > 0f) {
+                    val barH = h.coerceAtLeast(barWidth).coerceAtMost(size.height)
+                    val topY = size.height - barH
                     val barColor = if (i == highlight) color else color.copy(alpha = 0.45f)
                     drawRoundRect(
                         brush = Brush.verticalGradient(
                             listOf(barColor, barColor.copy(alpha = barColor.alpha * 0.7f)),
-                            startY = size.height - h,
+                            startY = topY,
                             endY = size.height,
                         ),
-                        topLeft = Offset(left, size.height - h),
-                        size = Size(barWidth, h.coerceAtLeast(barWidth)),
+                        topLeft = Offset(left, topY),
+                        size = Size(barWidth, barH),
                         cornerRadius = radius,
                     )
                 }

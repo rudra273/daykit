@@ -114,6 +114,9 @@ object AppPreferences {
     const val KEY_NOTIFY_FOCUS_SESSION = "notify_focus_session"
     const val KEY_NOTIFY_FOCUS_LIMITS = "notify_focus_limits"
     const val KEY_NOTIFY_BACKUP_STATUS = "notify_backup_status"
+    const val KEY_NOTIFY_FRONT_CAMERA = "notify_front_camera"
+    const val KEY_PERMISSIONS_ONBOARDING_DONE = "permissions_onboarding_done"
+    const val KEY_DISMISSED_BILL_OCCURRENCES = "expense_dismissed_bills"
     const val KEY_START_TAB = "start_tab"
     const val KEY_CUSTOM_NAV_TAB = "custom_nav_tab"
     const val KEY_HOME_HIDDEN_TOOLS = "home_hidden_tools"
@@ -218,6 +221,32 @@ object AppPreferences {
     var notifyBackupStatus: Boolean
         get() = prefs?.getBoolean(KEY_NOTIFY_BACKUP_STATUS, true) ?: true
         set(value) = edit { putBoolean(KEY_NOTIFY_BACKUP_STATUS, value) }
+
+    /** Opt-in: prompts to turn on Event Light when the front camera opens. Off by default. */
+    var notifyFrontCamera: Boolean
+        get() = prefs?.getBoolean(KEY_NOTIFY_FRONT_CAMERA, false) ?: false
+        set(value) = edit { putBoolean(KEY_NOTIFY_FRONT_CAMERA, value) }
+
+    /** True once the user finished or skipped the optional permissions step in onboarding. */
+    var permissionsOnboardingDone: Boolean
+        get() = prefs?.getBoolean(KEY_PERMISSIONS_ONBOARDING_DONE, false) ?: false
+        set(value) = edit { putBoolean(KEY_PERMISSIONS_ONBOARDING_DONE, value) }
+
+    fun isBillOccurrenceDismissed(monthKey: String, billId: String): Boolean {
+        val token = "$monthKey:$billId"
+        return prefs?.getStringSet(KEY_DISMISSED_BILL_OCCURRENCES, null)?.contains(token) == true
+    }
+
+    fun markBillOccurrenceDismissed(monthKey: String, billId: String) {
+        val current = prefs?.getStringSet(KEY_DISMISSED_BILL_OCCURRENCES, null)?.toMutableSet() ?: mutableSetOf()
+        current.add("$monthKey:$billId")
+        edit { putStringSet(KEY_DISMISSED_BILL_OCCURRENCES, current) }
+    }
+
+    /** Clears every non-secret preference. Part of a full data reset. */
+    fun clearAll() {
+        prefs?.edit(commit = true) { clear() }
+    }
 
     // ── Home ──
 

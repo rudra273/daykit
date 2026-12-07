@@ -167,6 +167,26 @@ fun SecuritySettingsScreen(
         },
         apply = { mode -> AppPreferences.appLockRelock = mode },
     )
+    val hideRecentsChange = rememberPinGatedChange<Boolean>(
+        container = container,
+        title = "Show in Recents",
+        message = {
+            "Enter your master ${credentialKind.label} to allow DayKit's preview in the app switcher."
+        },
+        apply = { enabled -> AppPreferences.hideInRecents = enabled },
+    )
+    val clearFailedAttemptsGate = rememberPinGatedChange<Unit>(
+        container = container,
+        title = "Clear failed attempts",
+        message = {
+            "Enter your master ${credentialKind.label} to clear the failed unlock attempt log."
+        },
+        apply = {
+            container.credentialRepository.clearFailedAttemptLog()
+            failedAttempts = emptyList()
+            showFailedAttempts = false
+        },
+    )
     var showAdminDisableConfirm by remember { mutableStateOf(false) }
     var adminDisableError by remember { mutableStateOf<String?>(null) }
 
@@ -303,6 +323,8 @@ fun SecuritySettingsScreen(
                     )
                 }
             }
+            changePinMessage?.let { msg -> item { SettingsFootnote(msg) } }
+            biometricMessage?.let { msg -> item { SettingsFootnote(msg) } }
             item { SectionHeader("Privacy") }
             item {
                 AppCard(contentPadding = PaddingValues(0.dp)) {
@@ -337,11 +359,16 @@ fun SecuritySettingsScreen(
                             supporting = "Blank DayKit's preview in the app switcher",
                             leadingIcon = Icons.Rounded.Layers,
                             leadingAccent = accents.indigo,
-                            onClick = { AppPreferences.hideInRecents = !hideInRecents },
+                            onClick = {
+                                val next = !hideInRecents
+                                hideRecentsChange.request(next, !next)
+                            },
                             trailing = {
                                 AppSwitch(
                                     checked = hideInRecents,
-                                    onCheckedChange = { AppPreferences.hideInRecents = it },
+                                    onCheckedChange = { next ->
+                                        hideRecentsChange.request(next, !next)
+                                    },
                                 )
                             },
                         )
@@ -609,9 +636,8 @@ fun SecuritySettingsScreen(
             attempts = failedAttempts,
             onDismiss = { showFailedAttempts = false },
             onClear = {
-                container.credentialRepository.clearFailedAttemptLog()
-                failedAttempts = emptyList()
                 showFailedAttempts = false
+                clearFailedAttemptsGate.request(Unit, true)
             },
         )
     }
@@ -624,7 +650,8 @@ fun SecuritySettingsScreen(
             onDismiss = { showAntiTheftDisclosure = false },
             onContinue = {
                 showAntiTheftDisclosure = false
-                context.startActivity(AntiTheftProtection.activationIntent(context))
+                container.sensitiveKeyManager.expectingActivityResult = true
+                runCatching { context.startActivity(AntiTheftProtection.activationIntent(context)) }
             },
         )
     }

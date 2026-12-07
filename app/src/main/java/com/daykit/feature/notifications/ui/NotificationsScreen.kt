@@ -136,9 +136,9 @@ fun NotificationBellButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val unreadCount by remember(container) {
-        container.notificationRepository.observeUnreadCount().catch { emit(0) }
-    }.collectAsStateWithLifecycle(initialValue = 0)
+    val activeNotifications by remember(container) {
+        container.notificationRepository.observeActive().catch { emit(emptyList()) }
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val reminders by remember(container) {
         container.reminderRepository.observeReminders().catch { emit(emptyList()) }
     }.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -150,10 +150,23 @@ fun NotificationBellButton(
             delay(60_000L - nowMillis % 60_000L)
         }
     }
-    val dueReminders = remember(reminders, nowMillis) {
-        reminders.count { !it.completed && !it.paused && it.dueAtMillis() <= nowMillis }
+    val unreadNotifications = remember(activeNotifications) {
+        activeNotifications.filter { it.readAtMillis == null }
     }
-    val totalBadge = unreadCount + dueReminders
+    val unreadReminderIds = remember(unreadNotifications) {
+        unreadNotifications.mapNotNull { entity ->
+            val key = entity.dedupeKey ?: return@mapNotNull null
+            if (key.startsWith("reminder:")) key.removePrefix("reminder:").substringBefore(':') else null
+        }.toSet()
+    }
+    val unrecordedDueReminders = remember(reminders, unreadReminderIds, nowMillis) {
+        reminders.count {
+            !it.completed && !it.paused &&
+                it.dueAtMillis() <= nowMillis &&
+                it.reminderId !in unreadReminderIds
+        }
+    }
+    val totalBadge = unreadNotifications.size + unrecordedDueReminders
 
     Box(
         modifier = modifier,
@@ -485,7 +498,7 @@ fun NotificationsScreen(
                                         minutes = if (habit.goalType == HabitGoalType.Time) habit.targetMinutes.coerceAtLeast(1) else 0,
                                         progressCount = if (habit.goalType == HabitGoalType.Count) habit.targetCount.coerceAtLeast(1) else 0,
                                         completed = true,
-                                        note = "",
+                                        note = null,
                                     )
                                     errors.show("${habit.name} checked in")
                                 }

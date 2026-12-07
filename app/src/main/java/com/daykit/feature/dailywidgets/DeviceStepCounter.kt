@@ -37,6 +37,7 @@ object DeviceStepCounter {
 
     const val VISIBLE_SLOTS = 7
     private const val MAX_STORED_SESSIONS = 20
+    private val stoppingSession = AtomicBoolean(false)
 
     fun hasPermission(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return true
@@ -99,38 +100,51 @@ object DeviceStepCounter {
             onStopped(null)
             return
         }
+        // Prevent double-tap race from persisting duplicate completed sessions.
+        if (!stoppingSession.compareAndSet(false, true)) {
+            onStopped(null)
+            return
+        }
 
         readRawOneShot(appCtx, timeoutMs = 1500L) { raw ->
-            if (raw != null && raw >= 0) {
-                ingestActiveRaw(appCtx, raw)
-            }
-            val id = prefs.getString(KEY_ACTIVE_ID, null) ?: UUID.randomUUID().toString().take(8)
-            val startMs = prefs.getLong(KEY_ACTIVE_START_MS, nowMillis)
-            val finalSteps = prefs.getInt(KEY_ACTIVE_STEPS, 0).coerceAtLeast(0)
-            val endMs = nowMillis.coerceAtLeast(startMs + 1000L)
-
-            val completed = if (finalSteps > 0) {
-                StepRunSession(
-                    id = id,
-                    startMillis = startMs,
-                    endMillis = endMs,
-                    steps = finalSteps,
-                    isActive = false,
-                ).also { session ->
-                    val history = loadHistory(appCtx).toMutableList()
-                    history.add(session)
-                    saveHistory(appCtx, history.takeLast(MAX_STORED_SESSIONS))
+            try {
+                if (!prefs.getBoolean(KEY_ACTIVE_RUNNING, false)) {
+                    onStopped(null)
+                    return@readRawOneShot
                 }
-            } else {
-                null
+                if (raw != null && raw >= 0) {
+                    ingestActiveRaw(appCtx, raw)
+                }
+                val id = prefs.getString(KEY_ACTIVE_ID, null) ?: UUID.randomUUID().toString().take(8)
+                val startMs = prefs.getLong(KEY_ACTIVE_START_MS, nowMillis)
+                val finalSteps = prefs.getInt(KEY_ACTIVE_STEPS, 0).coerceAtLeast(0)
+                val endMs = nowMillis.coerceAtLeast(startMs + 1000L)
+
+                val completed = if (finalSteps > 0) {
+                    StepRunSession(
+                        id = id,
+                        startMillis = startMs,
+                        endMillis = endMs,
+                        steps = finalSteps,
+                        isActive = false,
+                    ).also { session ->
+                        val history = loadHistory(appCtx).toMutableList()
+                        history.add(session)
+                        saveHistory(appCtx, history.takeLast(MAX_STORED_SESSIONS))
+                    }
+                } else {
+                    null
+                }
+
+                prefs.edit()
+                    .putBoolean(KEY_ACTIVE_RUNNING, false)
+                    .putInt(KEY_SELECTED_INDEX, -1) // auto-select newly completed run
+                    .apply()
+
+                onStopped(completed)
+            } finally {
+                stoppingSession.set(false)
             }
-
-            prefs.edit()
-                .putBoolean(KEY_ACTIVE_RUNNING, false)
-                .putInt(KEY_SELECTED_INDEX, -1) // auto-select newly completed run
-                .apply()
-
-            onStopped(completed)
         }
     }
 

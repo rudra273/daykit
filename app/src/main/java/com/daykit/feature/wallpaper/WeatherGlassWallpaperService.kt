@@ -1,8 +1,13 @@
 package com.daykit.feature.wallpaper
 
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.res.Configuration
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -15,10 +20,13 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.service.wallpaper.WallpaperService
+import android.util.Log
 import android.view.Choreographer
 import android.view.SurfaceHolder
+import androidx.core.content.ContextCompat
 import com.daykit.feature.dailywidgets.AgendaState
 import com.daykit.feature.dailywidgets.BatteryState
 import com.daykit.feature.dailywidgets.DailyWidgetDataProvider
@@ -69,10 +77,46 @@ class WeatherGlassWallpaperService : WallpaperService() {
         private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
         private var visible = false
+        private var surfaceReady = false
+        private var destroyed = false
         private var surfaceW = 1080
         private var surfaceH = 2400
         private var lastFrameNanos = 0L
         private var elapsedSeconds = 0f
+
+        private val powerManager = applicationContext.getSystemService(PowerManager::class.java)
+        private val keyguardManager = applicationContext.getSystemService(KeyguardManager::class.java)
+        @Volatile
+        private var reduceMotionCached = false
+        @Volatile
+        private var powerSaveCached = false
+        private var powerReceiverRegistered = false
+        private var motionObserverRegistered = false
+
+        private val motionScaleObserver = object : ContentObserver(mainHandler) {
+            override fun onChange(selfChange: Boolean) {
+                refreshSystemMotionFlags()
+                if (visible) startAppropriateLoop()
+            }
+        }
+
+        private val powerStateReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                when (intent.action) {
+                    PowerManager.ACTION_POWER_SAVE_MODE_CHANGED,
+                    Intent.ACTION_SCREEN_OFF,
+                    Intent.ACTION_SCREEN_ON,
+                    Intent.ACTION_USER_PRESENT,
+                    -> {
+                        refreshSystemMotionFlags()
+                        if (visible) {
+                            startAppropriateLoop()
+                            if (!needsContinuousFrames()) drawFrame(0.016f)
+                        }
+                    }
+                }
+            }
+        }
 
         private var pageXOffset = 0f
         private var pageXStep = 0f
@@ -122,8 +166,17 @@ class WeatherGlassWallpaperService : WallpaperService() {
             scheduleNextStaticTick()
         }
 
-        private val weatherPrefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-            reloadPrefs()
+        private val weatherPrefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            // Ignore unrelated or null keys during batch clears; reload on any wallpaper/weather key change.
+            if (key == null ||
+                key.startsWith("wallpaper_") ||
+                key.startsWith("bh_") ||
+                key.startsWith("sw_") ||
+                key.startsWith("wl_") ||
+                key in WEATHER_KEYS
+            ) {
+                reloadPrefs()
+            }
         }
 
         private val stepsPrefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
@@ -136,23 +189,58 @@ class WeatherGlassWallpaperService : WallpaperService() {
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
             setOffsetNotificationsEnabled(true)
+            refreshSystemMotionFlags()
+            runCatching {
+                applicationContext.contentResolver.registerContentObserver(
+                    Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),
+                    false,
+                    motionScaleObserver,
+                )
+                motionObserverRegistered = true
+            }
+            runCatching {
+                val filter = IntentFilter().apply {
+                    addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                    addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_USER_PRESENT)
+                }
+                ContextCompat.registerReceiver(
+                    applicationContext,
+                    powerStateReceiver,
+                    filter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+                powerReceiverRegistered = true
+            }
             reloadPrefs()
             WeatherPrefs.prefs(applicationContext).registerOnSharedPreferenceChangeListener(weatherPrefListener)
             applicationContext.getSharedPreferences(DeviceStepCounter.PREFS_NAME, Context.MODE_PRIVATE)
                 .registerOnSharedPreferenceChangeListener(stepsPrefListener)
-            WeatherSyncWorker.schedulePeriodicSync(applicationContext)
+            syncWeatherWorkerPolicy()
             engineScope.launch {
                 WeatherCloudPuffCache.warmUp()
-                if (visible) {
-                    mainHandler.post { if (visible && !needsContinuousFrames()) drawFrame(0.016f) }
+                if (visible && !destroyed) {
+                    mainHandler.post { if (visible && !destroyed && !needsContinuousFrames()) drawFrame(0.016f) }
                 }
             }
         }
 
         override fun onDestroy() {
+            destroyed = true
             visible = false
+            surfaceReady = false
             stopFrameLoops()
+            mainHandler.removeCallbacksAndMessages(null)
             engineScope.cancel()
+            if (motionObserverRegistered) {
+                runCatching { applicationContext.contentResolver.unregisterContentObserver(motionScaleObserver) }
+                motionObserverRegistered = false
+            }
+            if (powerReceiverRegistered) {
+                runCatching { applicationContext.unregisterReceiver(powerStateReceiver) }
+                powerReceiverRegistered = false
+            }
             WeatherPrefs.prefs(applicationContext).unregisterOnSharedPreferenceChangeListener(weatherPrefListener)
             applicationContext.getSharedPreferences(DeviceStepCounter.PREFS_NAME, Context.MODE_PRIVATE)
                 .unregisterOnSharedPreferenceChangeListener(stepsPrefListener)
@@ -165,6 +253,7 @@ class WeatherGlassWallpaperService : WallpaperService() {
 
         override fun onSurfaceCreated(holder: SurfaceHolder) {
             super.onSurfaceCreated(holder)
+            surfaceReady = true
             val frame = holder.surfaceFrame
             if (frame.width() > 0 && frame.height() > 0) {
                 surfaceW = frame.width()
@@ -174,8 +263,15 @@ class WeatherGlassWallpaperService : WallpaperService() {
             drawFrame(0.016f)
         }
 
+        override fun onSurfaceDestroyed(holder: SurfaceHolder) {
+            surfaceReady = false
+            stopFrameLoops()
+            super.onSurfaceDestroyed(holder)
+        }
+
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
             super.onSurfaceChanged(holder, format, width, height)
+            surfaceReady = true
             surfaceW = width.coerceAtLeast(1)
             surfaceH = height.coerceAtLeast(1)
             reloadWallpaperPhotoAsync(force = true)
@@ -228,29 +324,48 @@ class WeatherGlassWallpaperService : WallpaperService() {
         }
 
         override fun doFrame(frameTimeNanos: Long) {
-            if (!visible || !needsContinuousFrames()) return
+            if (!visible || destroyed || !surfaceReady || !needsContinuousFrames()) return
+            // Cap wallpaper animations to ~30fps to save GPU/battery on high-refresh displays.
+            if (lastFrameNanos != 0L && frameTimeNanos - lastFrameNanos < TARGET_FRAME_INTERVAL_NANOS) {
+                choreographer.postFrameCallback(this)
+                return
+            }
             val dt = if (lastFrameNanos == 0L) {
-                0.016f
+                0.033f
             } else {
-                ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.08f)
             }
             lastFrameNanos = frameTimeNanos
             drawFrame(dt)
             choreographer.postFrameCallback(this)
         }
 
-        private fun isReduceMotionEnabled(): Boolean = runCatching {
-            Settings.Global.getFloat(
-                applicationContext.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f,
-            ) == 0f
-        }.getOrDefault(false)
+        private fun refreshSystemMotionFlags() {
+            reduceMotionCached = runCatching {
+                Settings.Global.getFloat(
+                    applicationContext.contentResolver,
+                    Settings.Global.ANIMATOR_DURATION_SCALE,
+                    1f,
+                ) == 0f
+            }.getOrDefault(false)
+            powerSaveCached = powerManager?.isPowerSaveMode == true
+        }
+
+        private fun isReduceMotionEnabled(): Boolean = reduceMotionCached || powerSaveCached
 
         private fun needsContinuousFrames(): Boolean {
             if (isReduceMotionEnabled()) return false
+            if (powerManager?.isInteractive == false) return false
             if (activePreset?.isLive == true) return true
             return widgetSlots.any { it.type == DailyWidgetType.GLASS_WEATHER }
+        }
+
+        private fun syncWeatherWorkerPolicy() {
+            val needsWeather = activePreset == WallpaperPreset.LIVE_ORBITAL_HORIZON ||
+                widgetSlots.any { it.type == DailyWidgetType.GLASS_WEATHER || it.type == DailyWidgetType.SOLAR_ARC }
+            if (needsWeather) {
+                WeatherSyncWorker.schedulePeriodicSync(applicationContext)
+            }
         }
 
         private fun stopFrameLoops() {
@@ -299,6 +414,7 @@ class WeatherGlassWallpaperService : WallpaperService() {
             shaderConfigs = ShaderWallpaperPrefs.loadAll(applicationContext)
             reloadWallpaperPhotoAsync(force = false)
             refreshWidgetDataIfNeeded(System.currentTimeMillis())
+            syncWeatherWorkerPolicy()
             if (visible) {
                 startAppropriateLoop()
             }
@@ -357,7 +473,7 @@ class WeatherGlassWallpaperService : WallpaperService() {
                             BitmapFactory.decodeFile(file.absolutePath, opts)
                             if (opts.outWidth <= 0 || opts.outHeight <= 0) return@runCatching null
                             var sample = 1
-                            while (opts.outWidth / (sample * 2) >= targetW && opts.outHeight / (sample * 2) >= targetH) {
+                            while (opts.outWidth / (sample * 2) >= targetW || opts.outHeight / (sample * 2) >= targetH) {
                                 sample *= 2
                             }
                             val decoded = BitmapFactory.decodeFile(
@@ -370,6 +486,11 @@ class WeatherGlassWallpaperService : WallpaperService() {
                 }
 
                 withContext(Dispatchers.Main) {
+                    if (destroyed) {
+                        pair?.first?.recycle()
+                        pair?.second?.recycle()
+                        return@withContext
+                    }
                     swapBitmaps(pair?.first, pair?.second)
                     if (visible && !needsContinuousFrames()) {
                         drawFrame(0.016f)
@@ -379,6 +500,11 @@ class WeatherGlassWallpaperService : WallpaperService() {
         }
 
         private fun swapBitmaps(nextBg: Bitmap?, nextBlurred: Bitmap?) {
+            if (destroyed) {
+                nextBg?.recycle()
+                nextBlurred?.recycle()
+                return
+            }
             val oldBg = bgBitmap
             val oldBlur = bgBlurredBitmap
             bgBitmap = nextBg
@@ -388,7 +514,9 @@ class WeatherGlassWallpaperService : WallpaperService() {
         }
 
         private fun drawFrame(dt: Float) {
+            if (destroyed || !surfaceReady) return
             val holder = surfaceHolder ?: return
+            if (holder.surface?.isValid != true) return
             val canvas = try {
                 holder.lockHardwareCanvas()
             } catch (_: Throwable) {
@@ -400,7 +528,8 @@ class WeatherGlassWallpaperService : WallpaperService() {
             } ?: return
 
             try {
-                renderScene(canvas, dt)
+                runCatching { renderScene(canvas, dt) }
+                    .onFailure { Log.w(TAG, "Wallpaper frame render failed", it) }
             } finally {
                 try {
                     holder.unlockCanvasAndPost(canvas)
@@ -601,8 +730,22 @@ class WeatherGlassWallpaperService : WallpaperService() {
                             DailyWidgetRenderer.drawStepsBarChart(canvas, cardRect, cachedSteps)
                         DailyWidgetType.BENTO_BATTERY ->
                             DailyWidgetRenderer.drawBentoBattery(canvas, cardRect, cachedBattery, darkSurface = slotDark)
-                        DailyWidgetType.BENTO_AGENDA ->
-                            DailyWidgetRenderer.drawBentoAgenda(canvas, cardRect, cachedAgenda, darkSurface = slotDark)
+                        DailyWidgetType.BENTO_AGENDA -> {
+                            // Redact private agenda item titles when rendered behind the lock screen.
+                            val agendaToDraw = if (keyguardManager?.isKeyguardLocked == true) {
+                                cachedAgenda.copy(
+                                    eventCountLabel = if (cachedAgenda.items.isNotEmpty()) {
+                                        "${cachedAgenda.items.size} private"
+                                    } else {
+                                        cachedAgenda.eventCountLabel
+                                    },
+                                    items = emptyList(),
+                                )
+                            } else {
+                                cachedAgenda
+                            }
+                            DailyWidgetRenderer.drawBentoAgenda(canvas, cardRect, agendaToDraw, darkSurface = slotDark)
+                        }
                         DailyWidgetType.GLASS_WEATHER -> Unit
                     }
                 }
@@ -636,5 +779,17 @@ class WeatherGlassWallpaperService : WallpaperService() {
             )
             canvas.drawRect(0f, 0f, w, h, defaultBgPaint)
         }
+    }
+
+    private companion object {
+        const val TAG = "WeatherGlassWallpaper"
+        const val TARGET_FRAME_INTERVAL_NANOS = 31_000_000L // ~30 fps cap
+        val WEATHER_KEYS = setOf(
+            "city", "lat", "lon", "temp_c", "high_c", "low_c",
+            "wind_kmh", "wmo_code", "intensity", "wind_strength",
+            "condition_label", "updated_at", "is_live",
+            "sunrise_millis", "sunset_millis", "utc_offset_seconds",
+            "use_fahrenheit",
+        )
     }
 }

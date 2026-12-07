@@ -11,11 +11,13 @@ import android.content.SharedPreferences
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.daykit.MainActivity
 import com.daykit.R
 import com.daykit.feature.eventlight.data.EventLightStore
 import com.daykit.feature.eventlight.data.PREF_EVENT_LIGHT
+import com.daykit.feature.widget.EventLightActionReceiver
 import com.daykit.feature.widget.EventLightWidgetProvider
 
 /**
@@ -27,23 +29,34 @@ import com.daykit.feature.widget.EventLightWidgetProvider
  */
 class EventLightService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private lateinit var overlayController: EventLightOverlayController
+    private var overlayController: EventLightOverlayController? = null
     private var prefs: SharedPreferences? = null
     private var listener: SharedPreferences.OnSharedPreferenceChangeListener? = null
 
     override fun onCreate() {
         super.onCreate()
         startForeground(NOTIFICATION_ID, buildNotification())
-        overlayController = EventLightOverlayController(this)
-        overlayController.show(EventLightStore.get(this))
+        if (!Settings.canDrawOverlays(this)) {
+            EventLightStore.setEnabled(this, false)
+            EventLightWidgetProvider.refreshAll(this)
+            stopSelf()
+            return
+        }
+        val controller = EventLightOverlayController(this)
+        if (!controller.show(EventLightStore.get(this))) {
+            EventLightStore.setEnabled(this, false)
+            EventLightWidgetProvider.refreshAll(this)
+            stopSelf()
+            return
+        }
+        overlayController = controller
         FrontCameraMonitor.dismissNotification(this)
         EventLightWidgetProvider.refreshAll(this)
 
         val p = getSharedPreferences(PREF_EVENT_LIGHT, Context.MODE_PRIVATE)
         val l = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
             mainHandler.post {
-                overlayController.update(EventLightStore.get(this))
-                EventLightWidgetProvider.refreshAll(this)
+                overlayController?.update(EventLightStore.get(this))
             }
         }
         p.registerOnSharedPreferenceChangeListener(l)
@@ -59,7 +72,17 @@ class EventLightService : Service() {
         prefs?.let { p -> listener?.let { p.unregisterOnSharedPreferenceChangeListener(it) } }
         prefs = null
         listener = null
-        mainHandler.post { overlayController.dismiss() }
+        mainHandler.removeCallbacksAndMessages(null)
+        val controller = overlayController
+        overlayController = null
+        if (controller != null) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                controller.dismiss()
+            } else {
+                mainHandler.post { controller.dismiss() }
+            }
+        }
+        EventLightStore.setEnabled(this, false)
         EventLightWidgetProvider.refreshAll(this)
         super.onDestroy()
     }
@@ -84,13 +107,13 @@ class EventLightService : Service() {
         val turnOffIntent = PendingIntent.getBroadcast(
             this,
             NOTIFICATION_ID,
-            Intent(this, EventLightWidgetProvider::class.java).apply {
+            Intent(this, EventLightActionReceiver::class.java).apply {
                 action = EventLightWidgetProvider.ACTION_TURN_OFF
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_daykit_mark)
             .setContentTitle("Edge Light is on")
             .setContentIntent(contentIntent)
             .addAction(
@@ -108,13 +131,14 @@ class EventLightService : Service() {
         private const val NOTIFICATION_CHANNEL_ID = "event_light"
         private const val NOTIFICATION_ID = 2001
 
-        fun start(context: Context) {
-            runCatching {
+        fun start(context: Context): Boolean {
+            return runCatching {
                 ContextCompat.startForegroundService(
                     context,
                     Intent(context, EventLightService::class.java),
                 )
-            }
+                true
+            }.getOrDefault(false)
         }
 
         fun stop(context: Context) {

@@ -75,8 +75,7 @@ fun ImageCropDialog(
         var aspect by remember { mutableStateOf(CropAspect.FREE) }
         var zoom by remember { mutableFloatStateOf(1f) }
         var pan by remember { mutableStateOf(Offset.Zero) }
-        var frameRect by remember { mutableStateOf(Rect.Zero) }
-        var imageRect by remember { mutableStateOf(Rect.Zero) }
+        val rectState = remember { CropRectHolder() }
         var freeFrame by remember { mutableStateOf<Rect?>(null) }
 
         Column(
@@ -86,56 +85,58 @@ fun ImageCropDialog(
             BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 val boxW = constraints.maxWidth.toFloat()
                 val boxH = constraints.maxHeight.toFloat()
-                val margin = with(androidx.compose.ui.platform.LocalDensity.current) { 12.dp.toPx() }
-                val availW = boxW - 2 * margin
-                val availH = boxH - 2 * margin
-                val imgW = image.width.toFloat()
-                val imgH = image.height.toFloat()
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val margin = with(density) { 12.dp.toPx() }
+                val availW = (boxW - 2 * margin).coerceAtLeast(1f)
+                val availH = (boxH - 2 * margin).coerceAtLeast(1f)
+                val imgW = image.width.toFloat().coerceAtLeast(1f)
+                val imgH = image.height.toFloat().coerceAtLeast(1f)
                 val free = aspect == CropAspect.FREE
-                val ratio = aspect.ratio ?: (imgW / imgH)
-                val frameW = if (ratio > availW / availH) availW else availH * ratio
-                val frameH = if (ratio > availW / availH) availW / ratio else availH
+                val ratio = (aspect.ratio ?: (imgW / imgH)).coerceAtLeast(0.01f)
+                val frameW = (if (ratio > availW / availH) availW else availH * ratio).coerceAtLeast(1f)
+                val frameH = (if (ratio > availW / availH) availW / ratio else availH).coerceAtLeast(1f)
                 val center = Offset(boxW / 2, boxH / 2)
 
                 // Base scale makes the image just cover the frame; zoom multiplies on top.
                 val cover = max(frameW / imgW, frameH / imgH)
                 fun clampPan(p: Offset, z: Float): Offset {
-                    val maxX = (imgW * cover * z - frameW) / 2
-                    val maxY = (imgH * cover * z - frameH) / 2
+                    val maxX = ((imgW * cover * z - frameW) / 2f).coerceAtLeast(0f)
+                    val maxY = ((imgH * cover * z - frameH) / 2f).coerceAtLeast(0f)
                     return Offset(p.x.coerceIn(-maxX, maxX), p.y.coerceIn(-maxY, maxY))
                 }
                 // Free mode: the image stays fitted and the frame itself is what moves.
                 val fit = minOf(availW / imgW, availH / imgH)
                 val scale = if (free) fit else cover * zoom
-                val shownW = imgW * scale
-                val shownH = imgH * scale
+                val shownW = (imgW * scale).coerceAtLeast(1f)
+                val shownH = (imgH * scale).coerceAtLeast(1f)
                 val imgLeft = center.x + pan.x - shownW / 2
                 val imgTop = center.y + pan.y - shownH / 2
                 val frameLeft = center.x - frameW / 2
                 val frameTop = center.y - frameH / 2
-                imageRect = Rect(imgLeft, imgTop, imgLeft + shownW, imgTop + shownH)
-                val activeFrame = if (free) (freeFrame ?: imageRect) else Rect(frameLeft, frameTop, frameLeft + frameW, frameTop + frameH)
-                frameRect = activeFrame
-                val minFrame = with(androidx.compose.ui.platform.LocalDensity.current) { 64.dp.toPx() }
-                val handleSlop = with(androidx.compose.ui.platform.LocalDensity.current) { 32.dp.toPx() }
+                val currentImageRect = Rect(imgLeft, imgTop, imgLeft + shownW, imgTop + shownH)
+                val activeFrame = if (free) (freeFrame ?: currentImageRect) else Rect(frameLeft, frameTop, frameLeft + frameW, frameTop + frameH)
+                rectState.image = currentImageRect
+                rectState.frame = activeFrame
+                val minFrame = with(density) { 64.dp.toPx() }
+                val handleSlop = with(density) { 32.dp.toPx() }
 
                 Canvas(
                     modifier = Modifier.fillMaxSize().then(
                         if (free) {
-                            Modifier.pointerInput(imageRect) {
+                            Modifier.pointerInput(currentImageRect) {
                                 awaitEachGesture {
                                     val down = awaitFirstDown()
-                                    val start = freeFrame ?: imageRect
+                                    val start = freeFrame ?: currentImageRect
                                     val hit = FrameHit.at(start, down.position, handleSlop)
                                     do {
                                         val event = awaitPointerEvent()
                                         val pressed = event.changes.filter { it.pressed }
-                                        val f = freeFrame ?: imageRect
+                                        val f = freeFrame ?: currentImageRect
                                         if (pressed.size >= 2) {
-                                            freeFrame = f.scaledAboutCenter(event.calculateZoom(), imageRect, minFrame)
+                                            freeFrame = f.scaledAboutCenter(event.calculateZoom(), currentImageRect, minFrame)
                                             event.changes.forEach { it.consume() }
                                         } else if (pressed.size == 1 && hit != null) {
-                                            freeFrame = hit.apply(f, pressed[0].positionChange(), imageRect, minFrame)
+                                            freeFrame = hit.apply(f, pressed[0].positionChange(), currentImageRect, minFrame)
                                             pressed[0].consume()
                                         }
                                     } while (event.changes.any { it.pressed })
@@ -201,8 +202,14 @@ fun ImageCropDialog(
                     text = "Apply crop",
                     modifier = Modifier.weight(1f),
                     onClick = {
+                        val imageRect = rectState.image
+                        val frameRect = rectState.frame
                         val w = imageRect.width
                         val h = imageRect.height
+                        if (w <= 0f || h <= 0f) {
+                            onDismiss()
+                            return@PrimaryButton
+                        }
                         onConfirm(
                             CropRect(
                                 left = ((frameRect.left - imageRect.left) / w).coerceIn(0f, 1f),
@@ -218,21 +225,36 @@ fun ImageCropDialog(
     }
 }
 
+private class CropRectHolder(
+    var image: Rect = Rect.Zero,
+    var frame: Rect = Rect.Zero,
+)
+
 /** Which parts of the free frame a touch grabbed: an edge/corner resize, or a whole-frame move. */
 private class FrameHit(val left: Boolean, val top: Boolean, val right: Boolean, val bottom: Boolean) {
     private val move get() = !left && !top && !right && !bottom
 
     fun apply(f: Rect, d: Offset, bounds: Rect, min: Float): Rect {
+        val minW = min.coerceAtMost(bounds.width.coerceAtLeast(1f))
+        val minH = min.coerceAtMost(bounds.height.coerceAtLeast(1f))
         if (move) {
-            val dx = d.x.coerceIn(bounds.left - f.left, bounds.right - f.right)
-            val dy = d.y.coerceIn(bounds.top - f.top, bounds.bottom - f.bottom)
+            val minDx = bounds.left - f.left
+            val maxDx = (bounds.right - f.right).coerceAtLeast(minDx)
+            val minDy = bounds.top - f.top
+            val maxDy = (bounds.bottom - f.bottom).coerceAtLeast(minDy)
+            val dx = d.x.coerceIn(minDx, maxDx)
+            val dy = d.y.coerceIn(minDy, maxDy)
             return f.translate(dx, dy)
         }
+        val maxLeft = (f.right - minW).coerceAtLeast(bounds.left)
+        val maxTop = (f.bottom - minH).coerceAtLeast(bounds.top)
+        val minRight = (f.left + minW).coerceAtMost(bounds.right)
+        val minBottom = (f.top + minH).coerceAtMost(bounds.bottom)
         return Rect(
-            left = if (left) (f.left + d.x).coerceIn(bounds.left, f.right - min) else f.left,
-            top = if (top) (f.top + d.y).coerceIn(bounds.top, f.bottom - min) else f.top,
-            right = if (right) (f.right + d.x).coerceIn(f.left + min, bounds.right) else f.right,
-            bottom = if (bottom) (f.bottom + d.y).coerceIn(f.top + min, bounds.bottom) else f.bottom,
+            left = if (left) (f.left + d.x).coerceIn(bounds.left, maxLeft) else f.left,
+            top = if (top) (f.top + d.y).coerceIn(bounds.top, maxTop) else f.top,
+            right = if (right) (f.right + d.x).coerceIn(minRight, bounds.right) else f.right,
+            bottom = if (bottom) (f.bottom + d.y).coerceIn(minBottom, bounds.bottom) else f.bottom,
         )
     }
 
@@ -256,10 +278,16 @@ private class FrameHit(val left: Boolean, val top: Boolean, val right: Boolean, 
 }
 
 private fun Rect.scaledAboutCenter(factor: Float, bounds: Rect, min: Float): Rect {
-    if (factor <= 0f || factor.isNaN()) return this
-    val w = (width * factor).coerceIn(min, bounds.width)
-    val h = (height * factor).coerceIn(min, bounds.height)
-    val cx = center.x.coerceIn(bounds.left + w / 2, bounds.right - w / 2)
-    val cy = center.y.coerceIn(bounds.top + h / 2, bounds.bottom - h / 2)
-    return Rect(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+    if (factor <= 0f || !factor.isFinite() || bounds.width <= 0f || bounds.height <= 0f) return this
+    val minW = min.coerceAtMost(bounds.width)
+    val minH = min.coerceAtMost(bounds.height)
+    val w = (width * factor).coerceIn(minW, bounds.width)
+    val h = (height * factor).coerceIn(minH, bounds.height)
+    val minCx = bounds.left + w / 2f
+    val maxCx = (bounds.right - w / 2f).coerceAtLeast(minCx)
+    val minCy = bounds.top + h / 2f
+    val maxCy = (bounds.bottom - h / 2f).coerceAtLeast(minCy)
+    val cx = center.x.coerceIn(minCx, maxCx)
+    val cy = center.y.coerceIn(minCy, maxCy)
+    return Rect(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f)
 }

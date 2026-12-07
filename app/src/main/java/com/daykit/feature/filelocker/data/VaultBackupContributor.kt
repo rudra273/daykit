@@ -26,17 +26,20 @@ class VaultBackupContributor(
 
     override suspend fun exportJson(): JSONObject {
         val files = JSONArray()
-        repository.exportForBackup().forEach { record ->
-            try {
+        val exported = repository.exportForBackup()
+        try {
+            exported.forEach { record ->
                 files.put(
-                JSONObject()
-                    .put("fileId", record.fileId)
-                    .put("name", record.name)
-                    .put("mimeType", record.mimeType)
-                    .put("createdAtMillis", record.createdAtMillis)
-                    .put("bytes", Base64.encodeToString(record.plaintext, Base64.NO_WRAP)),
+                    JSONObject()
+                        .put("fileId", record.fileId)
+                        .put("name", record.name)
+                        .put("mimeType", record.mimeType)
+                        .put("createdAtMillis", record.createdAtMillis)
+                        .put("bytes", Base64.encodeToString(record.plaintext, Base64.NO_WRAP)),
                 )
-            } finally { record.plaintext.fill(0) }
+            }
+        } finally {
+            exported.forEach { it.plaintext.fill(0) }
         }
         return JSONObject().put("files", files)
     }
@@ -51,21 +54,22 @@ class VaultBackupContributor(
             decodedSizes += BackupLimits.decodedBase64Size(file.getString("bytes"))
         }
         BackupLimits.checkVaultSizes(decodedSizes)
-        val records = buildList {
+        val records = mutableListOf<VaultBackupRecord>()
+        try {
             for (index in 0 until files.length()) {
                 val file = files.getJSONObject(index)
-                add(
-                    VaultBackupRecord(
-                        fileId = file.getString("fileId"),
-                        name = file.getString("name"),
-                        mimeType = file.getString("mimeType"),
-                        createdAtMillis = file.getLong("createdAtMillis"),
-                        plaintext = Base64.decode(file.getString("bytes"), Base64.NO_WRAP),
-                    ),
+                records += VaultBackupRecord(
+                    fileId = file.getString("fileId"),
+                    name = file.getString("name"),
+                    mimeType = file.getString("mimeType"),
+                    createdAtMillis = file.getLong("createdAtMillis"),
+                    plaintext = Base64.decode(file.getString("bytes"), Base64.NO_WRAP),
                 )
             }
+            repository.importFromBackup(records)
+        } finally {
+            records.forEach { it.plaintext.fill(0) }
         }
-        try { repository.importFromBackup(records) } finally { records.forEach { it.plaintext.fill(0) } }
     }
 
     companion object {

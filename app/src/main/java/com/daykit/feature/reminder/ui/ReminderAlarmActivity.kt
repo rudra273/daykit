@@ -1,10 +1,16 @@
 package com.daykit.feature.reminder.ui
 
 import com.daykit.core.data.AppPreferences
+import com.daykit.core.data.SecureSettingRepository
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -20,19 +26,22 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.daykit.DayKitApplication
 import com.daykit.core.designsystem.DayKitTheme
 import com.daykit.core.designsystem.components.PrimaryButton
 import com.daykit.core.designsystem.components.SecondaryButton
 import com.daykit.feature.reminder.notification.ReminderActionReceiver
-import com.daykit.feature.reminder.notification.ReminderNotifier
-import androidx.core.app.NotificationManagerCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
@@ -42,7 +51,17 @@ import kotlinx.coroutines.launch
  * silent notification.
  */
 class ReminderAlarmActivity : ComponentActivity() {
-    private val ioScope = CoroutineScope(Dispatchers.IO)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var deviceLocked by mutableStateOf(false)
+    private var unlockReceiverRegistered = false
+
+    private val unlockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_USER_PRESENT) {
+                deviceLocked = isDeviceKeyguardLocked()
+            }
+        }
+    }
 
     private val reminderId: String
         get() = intent.getStringExtra(EXTRA_REMINDER_ID).orEmpty()
@@ -52,24 +71,89 @@ class ReminderAlarmActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyScreenshotProtection()
         showWhenLockedAndTurnScreenOn()
+        deviceLocked = isDeviceKeyguardLocked()
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                unlockReceiver,
+                IntentFilter(Intent.ACTION_USER_PRESENT),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            unlockReceiverRegistered = true
+        }
         enableEdgeToEdge()
         setContent {
             DayKitTheme {
                 ReminderAlarmScreen(
                     title = reminderTitle,
-                    onComplete = { complete() },
-                    onSnooze = { snooze(it) },
+                    locked = deviceLocked,
+                    onRequestUnlock = { requestUnlock {} },
+                    onComplete = { runAfterUnlock { complete() } },
+                    onSnooze = { duration -> runAfterUnlock { snooze(duration) } },
                     onDismiss = { snoozeToNotification() },
                 )
             }
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        deviceLocked = isDeviceKeyguardLocked()
+    }
+
+    override fun onDestroy() {
+        if (unlockReceiverRegistered) {
+            runCatching { unregisterReceiver(unlockReceiver) }
+            unlockReceiverRegistered = false
+        }
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         recreate()
+    }
+
+    private fun applyScreenshotProtection() {
+        val protected = runCatching {
+            (application as DayKitApplication).container.settingFlagCache
+                .get(SecureSettingRepository.KEY_SCREENSHOT_PROTECTION) != false
+        }.getOrDefault(true)
+        if (protected) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    private fun isDeviceKeyguardLocked(): Boolean =
+        getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+
+    private fun requestUnlock(onUnlocked: () -> Unit) {
+        val km = getSystemService(KeyguardManager::class.java)
+        if (km == null || !km.isKeyguardLocked) {
+            deviceLocked = false
+            onUnlocked()
+            return
+        }
+        km.requestDismissKeyguard(
+            this,
+            object : KeyguardManager.KeyguardDismissCallback() {
+                override fun onDismissSucceeded() {
+                    deviceLocked = false
+                    onUnlocked()
+                }
+            },
+        )
+    }
+
+    private fun runAfterUnlock(action: () -> Unit) {
+        if (isDeviceKeyguardLocked()) {
+            requestUnlock(action)
+        } else {
+            action()
+        }
     }
 
     private fun showWhenLockedAndTurnScreenOn() {
@@ -79,9 +163,9 @@ class ReminderAlarmActivity : ComponentActivity() {
         } else {
             @Suppress("DEPRECATION")
             window.addFlags(
-                android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                    android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
-                    android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
             )
         }
     }
@@ -91,8 +175,12 @@ class ReminderAlarmActivity : ComponentActivity() {
         val occurrence = intent.getLongExtra(ReminderActionReceiver.EXTRA_OCCURRENCE, Long.MIN_VALUE)
         val appContext = applicationContext
         ioScope.launch {
-            val repository = (appContext as DayKitApplication).container.reminderRepository
-            if (occurrence != Long.MIN_VALUE) repository.markComplete(id, occurrence)
+            runCatching {
+                val repository = (appContext as DayKitApplication).container.reminderRepository
+                if (occurrence != Long.MIN_VALUE) repository.markComplete(id, occurrence)
+            }.onFailure { error ->
+                Log.w("ReminderAlarm", "Could not complete reminder", error)
+            }
         }
         finish()
     }
@@ -102,8 +190,12 @@ class ReminderAlarmActivity : ComponentActivity() {
         val occurrence = intent.getLongExtra(ReminderActionReceiver.EXTRA_OCCURRENCE, Long.MIN_VALUE)
         val appContext = applicationContext
         ioScope.launch {
-            val repository = (appContext as DayKitApplication).container.reminderRepository
-            if (occurrence != Long.MIN_VALUE) repository.snooze(id, occurrence, durationMillis)
+            runCatching {
+                val repository = (appContext as DayKitApplication).container.reminderRepository
+                if (occurrence != Long.MIN_VALUE) repository.snooze(id, occurrence, durationMillis)
+            }.onFailure { error ->
+                Log.w("ReminderAlarm", "Could not snooze reminder", error)
+            }
         }
         finish()
     }
@@ -132,6 +224,8 @@ class ReminderAlarmActivity : ComponentActivity() {
 @Composable
 private fun ReminderAlarmScreen(
     title: String,
+    locked: Boolean,
+    onRequestUnlock: () -> Unit,
     onComplete: () -> Unit,
     onSnooze: (Long) -> Unit,
     onDismiss: () -> Unit,
@@ -154,17 +248,25 @@ private fun ReminderAlarmScreen(
             )
             Spacer(Modifier.height(16.dp))
             Text(
-                text = title,
+                text = if (locked) "Unlock device to view details" else title,
                 style = MaterialTheme.typography.headlineMedium,
                 textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Spacer(Modifier.height(48.dp))
-            PrimaryButton(
-                text = "Complete",
-                modifier = Modifier.fillMaxWidth(),
-                onClick = onComplete,
-            )
+            if (locked) {
+                PrimaryButton(
+                    text = "Unlock to view",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onRequestUnlock,
+                )
+            } else {
+                PrimaryButton(
+                    text = "Complete",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onComplete,
+                )
+            }
             Spacer(Modifier.height(12.dp))
             Text(
                 text = "Snooze",

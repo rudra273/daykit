@@ -5,7 +5,7 @@ package com.daykit.feature.editor.ui
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -58,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +70,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import com.daykit.core.backup.BackupLimits
 import com.daykit.core.designsystem.Spacing
 import com.daykit.core.designsystem.components.AppBackButton
 import com.daykit.core.designsystem.components.AppListRow
@@ -101,8 +103,9 @@ fun EditorScreen(
     var fileUri by remember { mutableStateOf<Uri?>(null) }
     var content by remember { mutableStateOf("") }
     var isDirty by remember { mutableStateOf(false) }
-    var pendingSaveTarget by remember { mutableStateOf(SaveTarget.TextFile) }
-    var pendingImageUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var pendingSaveTargetName by rememberSaveable { mutableStateOf(SaveTarget.TextFile.name) }
+    var pendingImageUriStrings by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    fun setPendingSaveTarget(target: SaveTarget) { pendingSaveTargetName = target.name }
 
     fun showMessage(message: String) {
         scope.launch { snackbarHostState.showSnackbar(message) }
@@ -115,10 +118,11 @@ fun EditorScreen(
                     context.openTruncatingOutputStream(uri)?.use { output ->
                         output.write(content.toByteArray(Charsets.UTF_8))
                     } ?: error("Cannot open file")
+                    context.displayName(uri)
                 }
             }
-            result.onSuccess {
-                fileName = context.displayName(uri) ?: fileName
+            result.onSuccess { resolvedName ->
+                fileName = resolvedName ?: fileName
                 fileUri = uri
                 isDirty = false
                 showMessage("Saved")
@@ -171,10 +175,15 @@ fun EditorScreen(
     ) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         takePersistableWritePermission(context, uri)
-        when (pendingSaveTarget) {
+        val target = runCatching { SaveTarget.valueOf(pendingSaveTargetName) }.getOrDefault(SaveTarget.TextFile)
+        when (target) {
             SaveTarget.TextFile -> writeTextTo(uri)
             SaveTarget.Pdf -> writePdfTo(uri)
-            SaveTarget.ImagesPdf -> writeImagesPdfTo(uri, pendingImageUris)
+            SaveTarget.ImagesPdf -> {
+                val uris = pendingImageUriStrings.mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+                pendingImageUriStrings = emptyList()
+                writeImagesPdfTo(uri, uris)
+            }
         }
     }
 
@@ -186,8 +195,9 @@ fun EditorScreen(
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     takePersistableReadWritePermission(context, uri)
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: error("Cannot open file")
+                    val bytes = context.contentResolver.openInputStream(uri)?.use {
+                        BackupLimits.readBounded(it, MAX_EDITOR_FILE_BYTES, "File exceeds the 5 MB editor limit.")
+                    } ?: error("Cannot open file")
                     val name = context.displayName(uri) ?: "opened.txt"
                     name to bytes.toString(Charsets.UTF_8)
                 }
@@ -199,7 +209,7 @@ fun EditorScreen(
                 isDirty = false
                 showMessage("Opened")
             }.onFailure {
-                showMessage("Open failed")
+                showMessage("Open failed (max 5 MB)")
             }
         }
     }
@@ -208,8 +218,8 @@ fun EditorScreen(
         ActivityResultContracts.GetMultipleContents(),
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        pendingImageUris = uris
-        pendingSaveTarget = SaveTarget.ImagesPdf
+        pendingImageUriStrings = uris.map { it.toString() }
+        setPendingSaveTarget(SaveTarget.ImagesPdf)
         onExpectActivityResult()
         createDocumentLauncher.launch("images.pdf")
     }
@@ -232,7 +242,7 @@ fun EditorScreen(
         val uri = fileUri
         if (uri != null) writeTextTo(uri)
         else {
-            pendingSaveTarget = SaveTarget.TextFile
+            setPendingSaveTarget(SaveTarget.TextFile)
             onExpectActivityResult()
             createDocumentLauncher.launch(fileName.cleanFileName("untitled.txt"))
         }
@@ -396,7 +406,7 @@ fun EditorScreen(
                 leadingIcon = Icons.Rounded.SaveAs,
                 onClick = {
                     menuOpen = false
-                    pendingSaveTarget = SaveTarget.TextFile
+                    setPendingSaveTarget(SaveTarget.TextFile)
                     onExpectActivityResult()
                     createDocumentLauncher.launch(fileName.cleanFileName("untitled.txt"))
                 },
@@ -406,7 +416,7 @@ fun EditorScreen(
                 leadingIcon = Icons.Rounded.PictureAsPdf,
                 onClick = {
                     menuOpen = false
-                    pendingSaveTarget = SaveTarget.Pdf
+                    setPendingSaveTarget(SaveTarget.Pdf)
                     onExpectActivityResult()
                     createDocumentLauncher.launch(fileName.withExtension("pdf"))
                 },
@@ -500,9 +510,14 @@ private fun takePersistableWritePermission(context: Context, uri: Uri) {
     }
 }
 
+private const val MAX_EDITOR_FILE_BYTES = 5 * 1024 * 1024
+private const val MAX_PDF_IMAGE_EDGE = 1600
+
 private fun String.cleanFileName(fallback: String): String {
-    val clean = trim().replace(Regex("""[/\\:*?"<>|]"""), "_")
-    return clean.ifBlank { fallback }
+    val clean = trim()
+        .replace(Regex("""[/\\:*?"<>|]"""), "_")
+        .trimStart('.')
+    return if (clean.isBlank() || clean == "." || clean == "..") fallback else clean
 }
 
 private fun String.withExtension(extension: String): String {
@@ -542,29 +557,44 @@ private fun createPdfBytes(text: String): PdfDocument {
 
 private fun createPdfFromImages(context: Context, imageUris: List<Uri>): PdfDocument {
     val pdf = PdfDocument()
-    imageUris.forEachIndexed { index, uri ->
-        val bitmap = context.contentResolver.openInputStream(uri)?.use { input ->
-            BitmapFactory.decodeStream(input)
-        } ?: return@forEachIndexed
-        try {
-            val portrait = bitmap.height >= bitmap.width
-            val pageWidth = if (portrait) 595 else 842
-            val pageHeight = if (portrait) 842 else 595
-            val page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, index + 1).create())
-            val target = bitmap.fitRect(pageWidth.toFloat(), pageHeight.toFloat(), 28f)
-            page.canvas.drawColor(android.graphics.Color.WHITE)
-            page.canvas.drawBitmap(bitmap, null, target, Paint(Paint.ANTI_ALIAS_FLAG))
-            pdf.finishPage(page)
-        } finally {
-            bitmap.recycle()
+    var pagesAdded = 0
+    try {
+        imageUris.forEach { uri ->
+            val bitmap = runCatching {
+                ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
+                    val longest = maxOf(info.size.width, info.size.height)
+                    if (longest > MAX_PDF_IMAGE_EDGE) {
+                        val scale = MAX_PDF_IMAGE_EDGE.toFloat() / longest
+                        decoder.setTargetSize(
+                            (info.size.width * scale).roundToInt().coerceAtLeast(1),
+                            (info.size.height * scale).roundToInt().coerceAtLeast(1),
+                        )
+                    }
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            }.getOrNull() ?: return@forEach
+            try {
+                val portrait = bitmap.height >= bitmap.width
+                val pageWidth = if (portrait) 595 else 842
+                val pageHeight = if (portrait) 842 else 595
+                pagesAdded++
+                val page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pagesAdded).create())
+                val target = bitmap.fitRect(pageWidth.toFloat(), pageHeight.toFloat(), 28f)
+                page.canvas.drawColor(android.graphics.Color.WHITE)
+                page.canvas.drawBitmap(bitmap, null, target, Paint(Paint.ANTI_ALIAS_FLAG))
+                pdf.finishPage(page)
+            } finally {
+                bitmap.recycle()
+            }
         }
+        if (pagesAdded == 0) {
+            error("No readable images selected")
+        }
+        return pdf
+    } catch (t: Throwable) {
+        pdf.close()
+        throw t
     }
-    if (imageUris.isEmpty()) {
-        val page = pdf.startPage(PdfDocument.PageInfo.Builder(595, 842, 1).create())
-        page.canvas.drawColor(android.graphics.Color.WHITE)
-        pdf.finishPage(page)
-    }
-    return pdf
 }
 
 private fun Bitmap.fitRect(pageWidth: Float, pageHeight: Float, margin: Float): RectF {
@@ -591,8 +621,12 @@ private fun String.wrapForPdf(paint: Paint, maxWidth: Float): List<String> {
 }
 
 private fun Context.shareableTextUri(fileName: String, content: String): Uri {
-    val dir = File(cacheDir, "editor-share").apply { mkdirs() }
+    val dir = File(cacheDir, "editor-share").apply {
+        mkdirs()
+        listFiles()?.forEach { it.delete() }
+    }
     val file = File(dir, fileName.cleanFileName("shared.txt"))
+    require(file.canonicalPath.startsWith(dir.canonicalPath + File.separator)) { "Invalid share filename" }
     file.writeText(content)
     return FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
 }
@@ -603,7 +637,7 @@ private fun Context.shareFile(uri: Uri, fileName: String) {
         putExtra(Intent.EXTRA_STREAM, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    startActivity(Intent.createChooser(intent, "Share file"))
+    runCatching { startActivity(Intent.createChooser(intent, "Share file")) }
 }
 
 private fun mimeTypeForFileName(fileName: String): String = when (fileName.substringAfterLast('.', "").lowercase()) {

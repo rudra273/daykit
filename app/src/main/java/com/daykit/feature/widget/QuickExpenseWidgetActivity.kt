@@ -30,13 +30,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import com.daykit.DayKitApplication
+import com.daykit.core.data.SecureSettingRepository
 import com.daykit.core.designsystem.DayKitTheme
 import com.daykit.core.designsystem.Spacing
 import com.daykit.core.designsystem.components.AppTextButton
 import com.daykit.core.designsystem.components.AppTextField
 import com.daykit.core.designsystem.components.PrimaryButton
 import com.daykit.core.designsystem.extendedColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
 class QuickExpenseWidgetActivity : FragmentActivity() {
@@ -48,7 +51,13 @@ class QuickExpenseWidgetActivity : FragmentActivity() {
         setFinishOnTouchOutside(true)
         window.setDimAmount(0.45f)
         window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-        val repository = (application as DayKitApplication).container.expenseRepository
+        val screenshotProtected = runCatching {
+            (application as DayKitApplication).container.settingFlagCache
+                .get(SecureSettingRepository.KEY_SCREENSHOT_PROTECTION) != false
+        }.getOrDefault(true)
+        if (screenshotProtected) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
         setContent {
             DayKitTheme {
                 QuickExpenseWidgetContent(
@@ -59,15 +68,19 @@ class QuickExpenseWidgetActivity : FragmentActivity() {
                         saving = true
                         setFinishOnTouchOutside(false)
                         lifecycleScope.launch {
-                            runCatching {
-                                repository.addDailyExpense(
-                                    expenseDate = LocalDate.now().toString(),
-                                    title = name,
-                                    category = category,
-                                    amountMinor = amountMinor,
-                                    note = note,
-                                )
-                            }.onSuccess {
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val repository = (application as DayKitApplication).container.expenseRepository
+                                    repository.addDailyExpense(
+                                        expenseDate = LocalDate.now().toString(),
+                                        title = name,
+                                        category = category,
+                                        amountMinor = amountMinor,
+                                        note = note,
+                                    )
+                                }
+                            }
+                            result.onSuccess {
                                 Toast.makeText(this@QuickExpenseWidgetActivity, "Expense added", Toast.LENGTH_SHORT).show()
                                 updateExpenseWidgets(this@QuickExpenseWidgetActivity)
                                 finish()

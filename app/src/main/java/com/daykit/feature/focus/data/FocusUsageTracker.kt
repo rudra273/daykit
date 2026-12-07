@@ -98,7 +98,11 @@ object FocusUsageTracker {
             val kind = when (event.eventType) {
                 UsageEvents.Event.ACTIVITY_RESUMED -> ForegroundTransition.Kind.Resumed
                 UsageEvents.Event.ACTIVITY_PAUSED -> ForegroundTransition.Kind.Paused
-                UsageEvents.Event.DEVICE_SHUTDOWN -> ForegroundTransition.Kind.Shutdown
+                UsageEvents.Event.ACTIVITY_STOPPED -> ForegroundTransition.Kind.Stopped
+                UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+                UsageEvents.Event.DEVICE_SHUTDOWN,
+                -> ForegroundTransition.Kind.Shutdown
+                UsageEvents.Event.SCREEN_INTERACTIVE -> ForegroundTransition.Kind.ScreenInteractive
                 else -> null
             } ?: continue
             transitions += ForegroundTransition(
@@ -116,9 +120,9 @@ object FocusUsageTracker {
      *
      * A package counts as foreground while any of its activities is resumed, so
      * moving between its own screens is one continuous session. An app already open
-     * at [startMillis] surfaces only as a pause for an activity never seen resuming;
-     * that span is counted from [startMillis]. Sessions still open are closed at
-     * [endMillis].
+     * at [startMillis] surfaces only as a pause before any other app resumes or the
+     * screen wakes; that span is counted from [startMillis]. Screen-off and device
+     * shutdown close every open session so overnight screen-off time is never counted.
      */
     internal fun foregroundMillisByPackage(
         transitions: List<ForegroundTransition>,
@@ -129,6 +133,9 @@ object FocusUsageTracker {
         val resumedActivities = mutableMapOf<String, MutableSet<String?>>()
         val sessionStart = mutableMapOf<String, Long>()
         val seen = mutableSetOf<String>()
+        // Once any app resumes or the screen toggles on/off inside the window, a later
+        // stray pause for an unseen package cannot mean it was open continuously since midnight.
+        var windowContinuityBroken = false
 
         fun add(packageName: String, from: Long, to: Long) {
             val span = to.coerceAtMost(endMillis) - from.coerceAtLeast(startMillis)
@@ -145,6 +152,7 @@ object FocusUsageTracker {
             when (transition.kind) {
                 ForegroundTransition.Kind.Resumed -> {
                     seen += pkg
+                    windowContinuityBroken = true
                     val active = resumedActivities.getOrPut(pkg) { mutableSetOf() }
                     if (active.isEmpty()) sessionStart[pkg] = transition.timestampMillis
                     active += transition.className
@@ -154,15 +162,30 @@ object FocusUsageTracker {
                     val active = resumedActivities[pkg]
                     if (active != null && active.remove(transition.className)) {
                         if (active.isEmpty()) closeSession(pkg, transition.timestampMillis)
-                    } else if (pkg !in seen) {
-                        // Open since before the window began.
+                    } else if (pkg !in seen && !windowContinuityBroken) {
+                        // Open continuously since before the window began.
                         add(pkg, startMillis, transition.timestampMillis)
+                        windowContinuityBroken = true
                     }
                     seen += pkg
                 }
 
-                ForegroundTransition.Kind.Shutdown ->
+                ForegroundTransition.Kind.Stopped -> {
+                    val active = resumedActivities[pkg]
+                    if (active != null && active.remove(transition.className)) {
+                        if (active.isEmpty()) closeSession(pkg, transition.timestampMillis)
+                    }
+                    seen += pkg
+                }
+
+                ForegroundTransition.Kind.ScreenInteractive -> {
+                    windowContinuityBroken = true
+                }
+
+                ForegroundTransition.Kind.Shutdown -> {
+                    windowContinuityBroken = true
                     sessionStart.keys.toList().forEach { closeSession(it, transition.timestampMillis) }
+                }
             }
         }
         sessionStart.keys.toList().forEach { closeSession(it, endMillis) }
@@ -193,5 +216,5 @@ internal data class ForegroundTransition(
     val timestampMillis: Long,
     val kind: Kind,
 ) {
-    enum class Kind { Resumed, Paused, Shutdown }
+    enum class Kind { Resumed, Paused, Stopped, ScreenInteractive, Shutdown }
 }

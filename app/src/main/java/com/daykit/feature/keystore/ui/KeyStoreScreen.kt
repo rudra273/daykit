@@ -324,8 +324,7 @@ fun KeyStoreScreen(
             onDismiss = { editorState = null },
             onSave = { draft ->
                 errors.launchGuarded(
-                    failureMessage = "Couldn't save that key.",
-                    onFailure = { editorState = null },
+                    failureMessage = "Couldn't save that key. Your edits are still here.",
                 ) {
                     if (editing != null) {
                         container.keyStoreRepository.updateEntry(editing.entry.entryId, draft)

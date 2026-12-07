@@ -7,6 +7,8 @@ import android.view.Window
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
 import java.util.WeakHashMap
 
 /**
@@ -14,20 +16,20 @@ import java.util.WeakHashMap
  * so a malicious "display over other apps" window can't draw a fake keypad over
  * a credential prompt and capture the PIN or password.
  *
- * Call it from every surface that takes the master credential. It is ref-counted
- * per window, so a dialog inside an already protected screen doesn't switch the
- * protection off when it closes. Outside an activity (the App Lock overlay, which
- * is itself an overlay window) it does nothing.
- *
- * DayKit's own overlays (Event Light, the lock overlay) are hidden too while the
- * prompt is up, which is fine: neither is useful during credential entry.
+ * Call it from every surface that takes the master credential or backup password.
+ * Protects BOTH the hosting Dialog/ModalBottomSheet window (via [DialogWindowProvider])
+ * and the underlying Activity window, ref-counted per window so nested dialogs
+ * never prematurely switch the protection off.
  */
 @Composable
 fun HideOverlayWindows() {
-    val window = LocalContext.current.findActivity()?.window ?: return
-    DisposableEffect(window) {
-        OverlayHider.acquire(window)
-        onDispose { OverlayHider.release(window) }
+    val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+    val activityWindow = LocalContext.current.findActivity()?.window
+    val windows = listOfNotNull(dialogWindow, activityWindow).distinct()
+    if (windows.isEmpty()) return
+    DisposableEffect(windows) {
+        windows.forEach(OverlayHider::acquire)
+        onDispose { windows.forEach(OverlayHider::release) }
     }
 }
 

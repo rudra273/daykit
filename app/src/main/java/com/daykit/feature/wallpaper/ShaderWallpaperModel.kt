@@ -684,10 +684,6 @@ object ShaderWallpaperRenderer {
         override fun initialValue(): Paint = Paint(Paint.ANTI_ALIAS_FLAG)
     }
 
-    private val runtimeShadersLocal = object : ThreadLocal<EnumMap<WallpaperPreset, Any>>() {
-        override fun initialValue(): EnumMap<WallpaperPreset, Any> = EnumMap(WallpaperPreset::class.java)
-    }
-
     fun draw(
         canvas: Canvas,
         preset: WallpaperPreset,
@@ -719,54 +715,62 @@ object ShaderWallpaperRenderer {
             canvas.isHardwareAccelerated &&
             failedPresets[preset] != true
         ) {
-            if (drawWithRuntimeShader(canvas, spec, width, height, timeSeconds, runtimeConfig, palette, safePage)) {
+            if (ShaderWallpaperApi33.draw(canvas, spec, width, height, timeSeconds, runtimeConfig, palette, safePage, shaderPaintLocal)) {
                 return
             }
+            failedPresets[preset] = true
         }
         spec.drawFallback(canvas, width, height, timeSeconds, runtimeConfig, palette, safePage, safeSolar)
     }
 
+    /** Outlined into its own API 33 class so ART on API 31–32 never rejects ShaderWallpaperRenderer verification. */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private fun drawWithRuntimeShader(
-        canvas: Canvas,
-        spec: ShaderWallpaperSpec,
-        width: Float,
-        height: Float,
-        timeSeconds: Float,
-        config: ShaderWallpaperConfig,
-        palette: ShaderPalette,
-        pageOffset: Float,
-    ): Boolean {
-        return try {
-            val map = runtimeShadersLocal.get()!!
-            var shader = map[spec.preset] as? RuntimeShader
-            if (shader == null) {
-                shader = RuntimeShader(spec.agslSource)
-                map[spec.preset] = shader
-            }
-            shader.setFloatUniform("uResolution", width, height)
-            shader.setFloatUniform("uTime", timeSeconds % 3600f)
-            shader.setFloatUniform("uPageOffset", pageOffset)
-            shader.setFloatUniform("uP1", config.p1)
-            shader.setFloatUniform("uP2", config.p2)
-            shader.setFloatUniform("uP3", config.p3)
-            shader.setFloatUniform("uP4", config.p4)
-            shader.setFloatUniform("uP5", config.p5)
-            shader.setFloatUniform("uP6", config.p6)
-            shader.setFloatUniform("uColorA", palette.colorA[0], palette.colorA[1], palette.colorA[2])
-            shader.setFloatUniform("uColorB", palette.colorB[0], palette.colorB[1], palette.colorB[2])
-            shader.setFloatUniform("uColorC", palette.colorC[0], palette.colorC[1], palette.colorC[2])
-            shader.setFloatUniform("uBgColor", palette.bgColor[0], palette.bgColor[1], palette.bgColor[2])
-            shader.setFloatUniform("uIsLight", if (palette.isLight) 1f else 0f)
+    private object ShaderWallpaperApi33 {
+        private val runtimeShadersLocal = object : ThreadLocal<EnumMap<WallpaperPreset, RuntimeShader>>() {
+            override fun initialValue(): EnumMap<WallpaperPreset, RuntimeShader> = EnumMap(WallpaperPreset::class.java)
+        }
 
-            val paint = shaderPaintLocal.get()!!
-            paint.shader = shader
-            canvas.drawRect(0f, 0f, width, height, paint)
-            true
-        } catch (t: Throwable) {
-            Log.w(TAG, "AGSL RuntimeShader failed for ${spec.preset.id}, using Canvas fallback", t)
-            failedPresets[spec.preset] = true
-            false
+        fun draw(
+            canvas: Canvas,
+            spec: ShaderWallpaperSpec,
+            width: Float,
+            height: Float,
+            timeSeconds: Float,
+            config: ShaderWallpaperConfig,
+            palette: ShaderPalette,
+            pageOffset: Float,
+            paintLocal: ThreadLocal<Paint>,
+        ): Boolean {
+            return try {
+                val map = runtimeShadersLocal.get()!!
+                var shader = map[spec.preset]
+                if (shader == null) {
+                    shader = RuntimeShader(spec.agslSource)
+                    map[spec.preset] = shader
+                }
+                shader.setFloatUniform("uResolution", width, height)
+                shader.setFloatUniform("uTime", timeSeconds % 3600f)
+                shader.setFloatUniform("uPageOffset", pageOffset)
+                shader.setFloatUniform("uP1", config.p1)
+                shader.setFloatUniform("uP2", config.p2)
+                shader.setFloatUniform("uP3", config.p3)
+                shader.setFloatUniform("uP4", config.p4)
+                shader.setFloatUniform("uP5", config.p5)
+                shader.setFloatUniform("uP6", config.p6)
+                shader.setFloatUniform("uColorA", palette.colorA[0], palette.colorA[1], palette.colorA[2])
+                shader.setFloatUniform("uColorB", palette.colorB[0], palette.colorB[1], palette.colorB[2])
+                shader.setFloatUniform("uColorC", palette.colorC[0], palette.colorC[1], palette.colorC[2])
+                shader.setFloatUniform("uBgColor", palette.bgColor[0], palette.bgColor[1], palette.bgColor[2])
+                shader.setFloatUniform("uIsLight", if (palette.isLight) 1f else 0f)
+
+                val paint = paintLocal.get()!!
+                paint.shader = shader
+                canvas.drawRect(0f, 0f, width, height, paint)
+                true
+            } catch (t: Throwable) {
+                Log.w(TAG, "AGSL RuntimeShader failed for ${spec.preset.id}, using Canvas fallback", t)
+                false
+            }
         }
     }
 }

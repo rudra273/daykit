@@ -207,10 +207,6 @@ object BlackHoleRenderer {
         override fun initialValue(): Paint = Paint(Paint.ANTI_ALIAS_FLAG)
     }
 
-    private val runtimeShaderLocal = object : ThreadLocal<Any?>() {
-        override fun initialValue(): Any? = null
-    }
-
     fun draw(
         canvas: Canvas,
         width: Float,
@@ -224,48 +220,57 @@ object BlackHoleRenderer {
             canvas.isHardwareAccelerated &&
             !shaderInitFailed
         ) {
-            if (drawWithRuntimeShader(canvas, width, height, timeSeconds, safe)) {
+            if (BlackHoleApi33Shader.draw(canvas, width, height, timeSeconds, safe, BLACK_HOLE_AGSL, shaderPaintLocal)) {
                 return
             }
+            shaderInitFailed = true
         }
         drawCanvasFallback(canvas, width, height, timeSeconds, safe)
     }
 
+    /** Outlined into its own API 33 class so ART on API 31–32 never rejects BlackHoleRenderer verification. */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private fun drawWithRuntimeShader(
-        canvas: Canvas,
-        width: Float,
-        height: Float,
-        timeSeconds: Float,
-        config: BlackHoleConfig,
-    ): Boolean {
-        return try {
-            var shader = runtimeShaderLocal.get() as? RuntimeShader
-            if (shader == null) {
-                shader = RuntimeShader(BLACK_HOLE_AGSL)
-                runtimeShaderLocal.set(shader)
-            }
-            val pal = config.palette
-            shader.setFloatUniform("uResolution", width, height)
-            shader.setFloatUniform("uTime", timeSeconds % 3600f)
-            shader.setFloatUniform("uSize", config.size)
-            shader.setFloatUniform("uTilt", config.tilt)
-            shader.setFloatUniform("uSpin", config.spinSpeed)
-            shader.setFloatUniform("uGlow", config.glowIntensity)
-            shader.setFloatUniform("uStars", config.starDensity)
-            shader.setFloatUniform("uOffsetY", config.offsetY)
-            shader.setFloatUniform("uCoreColor", pal.coreRgb[0], pal.coreRgb[1], pal.coreRgb[2])
-            shader.setFloatUniform("uMidColor", pal.midRgb[0], pal.midRgb[1], pal.midRgb[2])
-            shader.setFloatUniform("uOuterColor", pal.outerRgb[0], pal.outerRgb[1], pal.outerRgb[2])
+    private object BlackHoleApi33Shader {
+        private val runtimeShaderLocal = object : ThreadLocal<RuntimeShader?>() {
+            override fun initialValue(): RuntimeShader? = null
+        }
 
-            val paint = shaderPaintLocal.get()!!
-            paint.shader = shader
-            canvas.drawRect(0f, 0f, width, height, paint)
-            true
-        } catch (t: Throwable) {
-            Log.w(TAG, "AGSL RuntimeShader unavailable, falling back to Canvas renderer", t)
-            shaderInitFailed = true
-            false
+        fun draw(
+            canvas: Canvas,
+            width: Float,
+            height: Float,
+            timeSeconds: Float,
+            config: BlackHoleConfig,
+            agslSource: String,
+            paintLocal: ThreadLocal<Paint>,
+        ): Boolean {
+            return try {
+                var shader = runtimeShaderLocal.get()
+                if (shader == null) {
+                    shader = RuntimeShader(agslSource)
+                    runtimeShaderLocal.set(shader)
+                }
+                val pal = config.palette
+                shader.setFloatUniform("uResolution", width, height)
+                shader.setFloatUniform("uTime", timeSeconds % 3600f)
+                shader.setFloatUniform("uSize", config.size)
+                shader.setFloatUniform("uTilt", config.tilt)
+                shader.setFloatUniform("uSpin", config.spinSpeed)
+                shader.setFloatUniform("uGlow", config.glowIntensity)
+                shader.setFloatUniform("uStars", config.starDensity)
+                shader.setFloatUniform("uOffsetY", config.offsetY)
+                shader.setFloatUniform("uCoreColor", pal.coreRgb[0], pal.coreRgb[1], pal.coreRgb[2])
+                shader.setFloatUniform("uMidColor", pal.midRgb[0], pal.midRgb[1], pal.midRgb[2])
+                shader.setFloatUniform("uOuterColor", pal.outerRgb[0], pal.outerRgb[1], pal.outerRgb[2])
+
+                val paint = paintLocal.get()!!
+                paint.shader = shader
+                canvas.drawRect(0f, 0f, width, height, paint)
+                true
+            } catch (t: Throwable) {
+                Log.w(TAG, "AGSL RuntimeShader unavailable, falling back to Canvas renderer", t)
+                false
+            }
         }
     }
 
@@ -547,7 +552,9 @@ half4 main(float2 fragCoord) {
     if (dRing > -0.04 && dRing < 1.8) {
         float leftBoost = clamp(1.05 - uv.x * 2.1, 0.42, 1.65);
         // Razor-crisp bright photon sphere ring just outside the shadow edge
-        float sharpRing = exp(-pow((dRing - 0.028) / 0.048, 2.0));
+        // Avoid pow(negative, 2.0) which produces NaN on Adreno/Mali GPUs.
+        float ringX = (dRing - 0.028) / 0.048;
+        float sharpRing = exp(-(ringX * ringX));
         // Soft photographic optical glow around the shadow rim & approaching disk shoulder
         float softHalo = exp(-max(dRing, 0.0) * 2.6) * smoothstep(-0.04, 0.04, dRing);
         float3 ringCol = mix(uMidColor, uCoreColor, 0.80);

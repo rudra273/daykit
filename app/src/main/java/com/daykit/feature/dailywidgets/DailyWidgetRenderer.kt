@@ -273,7 +273,7 @@ object DailyWidgetRenderer {
         val orbR = (minDim * 0.036f).coerceIn(5.0f, 16.0f)
         val isAboveHorizon = orbY <= horizonY + orbR * 0.45f
 
-        val outerGlowR = orbR * 2.95f
+        val outerGlowR = (orbR * 2.95f).coerceAtLeast(1f)
         val outerGlowColor = if (isAboveHorizon) {
             Color.argb(155, 255, 255, 255)
         } else {
@@ -284,7 +284,7 @@ object DailyWidgetRenderer {
         }
         canvas.drawCircle(orbX, orbY, outerGlowR, outerGlowPaint)
 
-        val innerHaloR = orbR * 1.5f
+        val innerHaloR = (orbR * 1.5f).coerceAtLeast(1f)
         val innerHaloColor = if (isAboveHorizon) {
             Color.argb(235, 255, 255, 255)
         } else {
@@ -906,15 +906,16 @@ object DailyWidgetRenderer {
         val btnAccent = if (state.isRunning) 0xFFFF5A4E.toInt() else 0xFF39D92A.toInt()
 
         if (state.isRunning) {
+            val pulseR = (btnR * 1.65f).coerceAtLeast(1f)
             val pulseGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = RadialGradient(
-                    btnCx, btnCy, btnR * 1.65f,
+                    btnCx, btnCy, pulseR,
                     Color.argb(110, 255, 90, 78),
                     Color.TRANSPARENT,
                     Shader.TileMode.CLAMP,
                 )
             }
-            canvas.drawCircle(btnCx, btnCy, btnR * 1.65f, pulseGlow)
+            canvas.drawCircle(btnCx, btnCy, pulseR, pulseGlow)
         }
 
         val btnFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = btnBgColor }

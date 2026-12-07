@@ -26,6 +26,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.daykit.core.backup.BackupLimits
 import com.daykit.feature.widget.SolarArcWidgetProvider
 import com.daykit.feature.widget.WeatherGlassWidgetProvider
 import kotlinx.coroutines.Dispatchers
@@ -34,12 +35,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.HttpsURLConnection
 import kotlin.coroutines.resume
+import kotlin.math.round
 import kotlin.math.roundToInt
 
 enum class WeatherVisualKind {
@@ -192,10 +194,16 @@ object WeatherPrefs {
     }
 
     fun saveSnapshot(context: Context, snapshot: WeatherSnapshot) {
+        val safeLat = if (snapshot.latitude.isFinite()) {
+            round(snapshot.latitude.coerceIn(-90.0, 90.0) * 100.0) / 100.0
+        } else 37.32
+        val safeLon = if (snapshot.longitude.isFinite()) {
+            round(snapshot.longitude.coerceIn(-180.0, 180.0) * 100.0) / 100.0
+        } else -122.03
         prefs(context).edit()
             .putString(KEY_CITY, snapshot.city)
-            .putLong(KEY_LAT, java.lang.Double.doubleToRawLongBits(snapshot.latitude))
-            .putLong(KEY_LON, java.lang.Double.doubleToRawLongBits(snapshot.longitude))
+            .putLong(KEY_LAT, java.lang.Double.doubleToRawLongBits(safeLat))
+            .putLong(KEY_LON, java.lang.Double.doubleToRawLongBits(safeLon))
             .putFloat(KEY_TEMP_C, snapshot.tempC)
             .putFloat(KEY_HIGH_C, snapshot.highC)
             .putFloat(KEY_LOW_C, snapshot.lowC)
@@ -326,7 +334,7 @@ object WeatherPrefs {
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext false
 
             var sample = 1
-            while (bounds.outWidth / (sample * 2) >= 1440 && bounds.outHeight / (sample * 2) >= 2560) {
+            while (bounds.outWidth / (sample * 2) >= 1440 || bounds.outHeight / (sample * 2) >= 2560) {
                 sample *= 2
             }
 
@@ -345,16 +353,20 @@ object WeatherPrefs {
             // 4. Write compressed JPEG atomically to avoid partial reads by WallpaperService
             val target = wallpaperPhotoFile(context)
             val tmp = File(target.parentFile, "${target.name}.tmp")
+            var success = false
             try {
-                tmp.outputStream().use { out ->
+                val compressed = tmp.outputStream().use { out ->
                     oriented.compress(Bitmap.CompressFormat.JPEG, 90, out)
                 }
+                if (!compressed) return@withContext false
                 if (!tmp.renameTo(target)) {
                     tmp.copyTo(target, overwrite = true)
                     tmp.delete()
                 }
+                success = true
             } finally {
                 oriented.recycle()
+                if (!success) runCatching { tmp.delete() }
             }
 
             prefs(context).edit()
@@ -407,9 +419,11 @@ object WeatherPrefs {
 object WeatherApiClient {
     private const val TAG = "WeatherApiClient"
     private const val TIMEOUT_MS = 10_000
+    private const val MAX_RESPONSE_BYTES = 64 * 1024 // 64 KiB cap protects against oversized/malicious responses
+    private const val MAX_QUERY_LEN = 80
 
     suspend fun searchCities(query: String): List<CitySearchResult> = withContext(Dispatchers.IO) {
-        val trimmed = query.trim()
+        val trimmed = query.trim().take(MAX_QUERY_LEN)
         if (trimmed.length < 2) return@withContext emptyList()
         runCatching {
             val encoded = URLEncoder.encode(trimmed, "UTF-8")
@@ -423,14 +437,14 @@ object WeatherApiClient {
                     val name = obj.optString("name").takeIf { it.isNotBlank() } ?: continue
                     val lat = obj.optDouble("latitude", Double.NaN)
                     val lon = obj.optDouble("longitude", Double.NaN)
-                    if (lat.isNaN() || lon.isNaN()) continue
+                    if (!lat.isFinite() || !lon.isFinite() || lat !in -90.0..90.0 || lon !in -180.0..180.0) continue
                     add(
                         CitySearchResult(
                             name = name,
                             admin1 = obj.optString("admin1").takeIf { it.isNotBlank() },
                             country = obj.optString("country").takeIf { it.isNotBlank() },
-                            latitude = lat,
-                            longitude = lon,
+                            latitude = round(lat * 100.0) / 100.0,
+                            longitude = round(lon * 100.0) / 100.0,
                         ),
                     )
                 }
@@ -443,10 +457,20 @@ object WeatherApiClient {
         latitude: Double,
         longitude: Double,
     ): WeatherSnapshot? = withContext(Dispatchers.IO) {
+        if (!latitude.isFinite() || !longitude.isFinite() ||
+            latitude !in -90.0..90.0 || longitude !in -180.0..180.0
+        ) {
+            return@withContext null
+        }
+        // Round to 2 decimals (~1.1 km) for privacy — weather forecasts never need finer precision.
+        val roundedLat = round(latitude * 100.0) / 100.0
+        val roundedLon = round(longitude * 100.0) / 100.0
+        val latStr = String.format(Locale.US, "%.2f", roundedLat)
+        val lonStr = String.format(Locale.US, "%.2f", roundedLon)
         runCatching {
             val url = URL(
                 "https://api.open-meteo.com/v1/forecast" +
-                    "?latitude=$latitude&longitude=$longitude" +
+                    "?latitude=$latStr&longitude=$lonStr" +
                     "&current=temperature_2m,weather_code,wind_speed_10m,precipitation" +
                     "&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset" +
                     "&timezone=auto&timeformat=unixtime&forecast_days=1",
@@ -476,8 +500,8 @@ object WeatherApiClient {
 
             WeatherSnapshot(
                 city = city,
-                latitude = latitude,
-                longitude = longitude,
+                latitude = roundedLat,
+                longitude = roundedLon,
                 tempC = tempC,
                 highC = highC,
                 lowC = lowC,
@@ -542,15 +566,20 @@ object WeatherApiClient {
     }
 
     private fun httpGet(url: URL): String? {
-        val conn = (url.openConnection() as HttpURLConnection).apply {
+        require(url.protocol.equals("https", ignoreCase = true)) { "Weather requests must use HTTPS" }
+        val conn = (url.openConnection() as? HttpsURLConnection ?: return null).apply {
             requestMethod = "GET"
             connectTimeout = TIMEOUT_MS
             readTimeout = TIMEOUT_MS
+            instanceFollowRedirects = false
             setRequestProperty("User-Agent", "DayKit-Android")
         }
         return try {
             if (conn.responseCode in 200..299) {
-                conn.inputStream.bufferedReader().use { it.readText() }
+                val bytes = conn.inputStream.use {
+                    BackupLimits.readBounded(it, MAX_RESPONSE_BYTES, "Weather response exceeded 64 KB.")
+                }
+                bytes.toString(Charsets.UTF_8)
             } else {
                 null
             }
@@ -576,13 +605,15 @@ object WeatherLocationHelper {
         val location = requestFreshLocation(context, manager) ?: bestLastKnownLocation(manager)
             ?: return@withContext null
 
-        val cityName = resolveCityName(context, location.latitude, location.longitude) ?: "My Location"
+        val roundedLat = round(location.latitude.coerceIn(-90.0, 90.0) * 100.0) / 100.0
+        val roundedLon = round(location.longitude.coerceIn(-180.0, 180.0) * 100.0) / 100.0
+        val cityName = resolveCityName(context, roundedLat, roundedLon) ?: "My Location"
         CitySearchResult(
             name = cityName,
             admin1 = null,
             country = null,
-            latitude = location.latitude,
-            longitude = location.longitude,
+            latitude = roundedLat,
+            longitude = roundedLon,
         )
     }
 
@@ -591,11 +622,11 @@ object WeatherLocationHelper {
         context: Context,
         manager: LocationManager,
     ): Location? {
+        // Under ACCESS_COARSE_LOCATION prefer FUSED_PROVIDER (API 31+), falling back to NETWORK_PROVIDER.
         val provider = when {
-            manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 manager.isProviderEnabled(LocationManager.FUSED_PROVIDER) -> LocationManager.FUSED_PROVIDER
-            manager.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+            manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
             else -> return null
         }
         return withTimeoutOrNull(8_000L) {
@@ -632,11 +663,22 @@ object WeatherLocationHelper {
             withTimeoutOrNull(4_000L) {
                 suspendCancellableCoroutine { cont ->
                     runCatching {
-                        geocoder.getFromLocation(lat, lon, 1) { addresses ->
-                            val addr = addresses.firstOrNull()
-                            val name = addr?.locality ?: addr?.subAdminArea ?: addr?.adminArea
-                            if (cont.isActive) cont.resume(name)
-                        }
+                        geocoder.getFromLocation(
+                            lat,
+                            lon,
+                            1,
+                            object : Geocoder.GeocodeListener {
+                                override fun onGeocode(addresses: MutableList<android.location.Address>) {
+                                    val addr = addresses.firstOrNull()
+                                    val name = addr?.locality ?: addr?.subAdminArea ?: addr?.adminArea
+                                    if (cont.isActive) cont.resume(name)
+                                }
+
+                                override fun onError(errorMessage: String?) {
+                                    if (cont.isActive) cont.resume(null)
+                                }
+                            },
+                        )
                     }.onFailure {
                         if (cont.isActive) cont.resume(null)
                     }
@@ -666,7 +708,7 @@ class WeatherSyncWorker(
             city = current.city,
             latitude = current.latitude,
             longitude = current.longitude,
-        ) ?: return Result.retry()
+        ) ?: return if (runAttemptCount >= 3) Result.failure() else Result.retry()
 
         WeatherPrefs.saveSnapshot(applicationContext, live)
         WeatherGlassWidgetProvider.refreshAll(applicationContext)
@@ -691,6 +733,14 @@ class WeatherSyncWorker(
                     ExistingPeriodicWorkPolicy.KEEP,
                     request,
                 )
+        }
+
+        fun cancelPeriodicSync(context: Context) {
+            runCatching {
+                val wm = WorkManager.getInstance(context.applicationContext)
+                wm.cancelUniqueWork(PERIODIC_WORK_NAME)
+                wm.cancelUniqueWork(IMMEDIATE_WORK_NAME)
+            }
         }
 
         fun enqueueImmediateSync(context: Context) {
