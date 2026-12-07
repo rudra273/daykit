@@ -15,7 +15,8 @@ import kotlin.math.sin
 
 /**
  * Built-in procedural DayKit wallpapers crafted specifically for Liquid Glass
- * widgets and cards: 2 Live (Light + Dark) and 2 Static (Light + Dark).
+ * widgets and cards: 11 flagship GPU AGSL Live shaders (Singularity + 10 studio
+ * shaders), 2 procedural Live gradients, and 2 Static backdrops.
  *
  * Rendered 100% in code with resolution-independent coordinates and dithered
  * gradients — zero bundled image assets.
@@ -27,6 +28,83 @@ enum class WallpaperPreset(
     val isLive: Boolean,
     val isDark: Boolean,
 ) {
+    LIVE_BLACK_HOLE(
+        id = "live_black_hole",
+        title = "Singularity",
+        subtitle = "Live · Dark",
+        isLive = true,
+        isDark = true,
+    ),
+    LIVE_SOLAR_ECLIPSE(
+        id = "live_solar_eclipse",
+        title = "Totality",
+        subtitle = "Live · Dark",
+        isLive = true,
+        isDark = true,
+    ),
+    LIVE_ORBITAL_HORIZON(
+        id = "live_orbital_horizon",
+        title = "Orbital Horizon",
+        subtitle = "Live · Dark",
+        isLive = true,
+        isDark = true,
+    ),
+    LIVE_FERROFLUID(
+        id = "live_ferrofluid",
+        title = "Ferrofluid",
+        subtitle = "Live · Dark / Light",
+        isLive = true,
+        isDark = true,
+    ),
+    LIVE_WORMHOLE(
+        id = "live_wormhole",
+        title = "Wormhole",
+        subtitle = "Live · Dark",
+        isLive = true,
+        isDark = true,
+    ),
+    LIVE_PULSAR(
+        id = "live_pulsar",
+        title = "Pulsar",
+        subtitle = "Live · Dark",
+        isLive = true,
+        isDark = true,
+    ),
+    LIVE_CHROMA_TORUS(
+        id = "live_chroma_torus",
+        title = "Chroma Torus",
+        subtitle = "Live · Dark / Light",
+        isLive = true,
+        isDark = true,
+    ),
+    LIVE_NEBULA_FORGE(
+        id = "live_nebula_forge",
+        title = "Nebula Forge",
+        subtitle = "Live · Dark",
+        isLive = true,
+        isDark = true,
+    ),
+    LIVE_ABYSSAL_GLOW(
+        id = "live_abyssal_glow",
+        title = "Abyssal Glow",
+        subtitle = "Live · Dark",
+        isLive = true,
+        isDark = true,
+    ),
+    LIVE_SILK_INK(
+        id = "live_silk_ink",
+        title = "Silk Ink",
+        subtitle = "Live · Dark / Light",
+        isLive = true,
+        isDark = true,
+    ),
+    LIVE_TOPO_PULSE(
+        id = "live_topo_pulse",
+        title = "Topo Pulse",
+        subtitle = "Live · Dark / Light",
+        isLive = true,
+        isDark = true,
+    ),
     LIVE_LIGHT(
         id = "live_light",
         title = "Sunlit Caustics",
@@ -56,6 +134,16 @@ enum class WallpaperPreset(
         isDark = true,
     );
 
+    /** True for the 10 configurable AGSL shader presets powered by [ShaderWallpaperRegistry]. */
+    val hasShaderStudio: Boolean
+        get() = ShaderWallpaperRegistry.specFor(this) != null
+
+    /** Resolves whether the active palette for this preset is dark (adapts for Dark/Light shader palettes). */
+    fun effectiveIsDark(shaderConfig: ShaderWallpaperConfig? = null): Boolean {
+        val spec = ShaderWallpaperRegistry.specFor(this) ?: return isDark
+        return !spec.resolvePalette(shaderConfig?.paletteId).isLight
+    }
+
     companion object {
         fun fromId(id: String?): WallpaperPreset? =
             if (id.isNullOrBlank()) null else entries.firstOrNull { it.id == id }
@@ -74,15 +162,53 @@ object LiquidGlassWallpaperRenderer {
 
     private const val TWO_PI = (2.0 * PI).toFloat()
 
+    private class Scratch {
+        val pathA = Path()
+        val pathB = Path()
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    }
+
+    private val scratchLocal = object : ThreadLocal<Scratch>() {
+        override fun initialValue(): Scratch = Scratch()
+    }
+
+    private fun scratch(): Scratch = scratchLocal.get()!!
+
     fun draw(
         canvas: Canvas,
         preset: WallpaperPreset,
         width: Float,
         height: Float,
         timeSeconds: Float = 0f,
+        blackHoleConfig: BlackHoleConfig = BlackHoleConfig(),
+        shaderConfig: ShaderWallpaperConfig? = null,
+        pageOffset: Float = 0.5f,
+        solarProgress: Float = 0.36f,
     ) {
         if (width <= 0f || height <= 0f) return
         when (preset) {
+            WallpaperPreset.LIVE_BLACK_HOLE -> BlackHoleRenderer.draw(canvas, width, height, timeSeconds, blackHoleConfig)
+            WallpaperPreset.LIVE_SOLAR_ECLIPSE,
+            WallpaperPreset.LIVE_ORBITAL_HORIZON,
+            WallpaperPreset.LIVE_FERROFLUID,
+            WallpaperPreset.LIVE_WORMHOLE,
+            WallpaperPreset.LIVE_PULSAR,
+            WallpaperPreset.LIVE_CHROMA_TORUS,
+            WallpaperPreset.LIVE_NEBULA_FORGE,
+            WallpaperPreset.LIVE_ABYSSAL_GLOW,
+            WallpaperPreset.LIVE_SILK_INK,
+            WallpaperPreset.LIVE_TOPO_PULSE,
+            -> ShaderWallpaperRenderer.draw(
+                canvas = canvas,
+                preset = preset,
+                width = width,
+                height = height,
+                timeSeconds = timeSeconds,
+                config = shaderConfig,
+                pageOffset = pageOffset,
+                solarProgress = solarProgress,
+            )
             WallpaperPreset.LIVE_LIGHT -> drawSunlitCaustics(canvas, width, height, timeSeconds)
             WallpaperPreset.LIVE_DARK -> drawObsidianAurora(canvas, width, height, timeSeconds)
             WallpaperPreset.STATIC_LIGHT -> drawTahoePrism(canvas, width, height)
@@ -99,12 +225,16 @@ object LiquidGlassWallpaperRenderer {
         width: Int,
         height: Int,
         timeSeconds: Float = 1.6f,
+        blackHoleConfig: BlackHoleConfig = BlackHoleConfig(),
+        shaderConfig: ShaderWallpaperConfig? = null,
+        pageOffset: Float = 0.5f,
+        solarProgress: Float = 0.36f,
     ): Bitmap {
         val safeW = width.coerceAtLeast(1)
         val safeH = height.coerceAtLeast(1)
         val bmp = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        draw(canvas, preset, safeW.toFloat(), safeH.toFloat(), timeSeconds)
+        draw(canvas, preset, safeW.toFloat(), safeH.toFloat(), timeSeconds, blackHoleConfig, shaderConfig, pageOffset, solarProgress)
         return bmp
     }
 
@@ -252,8 +382,9 @@ object LiquidGlassWallpaperRenderer {
         val amp = h * ampFrac
         val thickness = h * thicknessFrac
 
-        val crestPath = Path()
-        val bodyPath = Path()
+        val sc = scratch()
+        val crestPath = sc.pathA.apply { reset() }
+        val bodyPath = sc.pathB.apply { reset() }
 
         for (i in 0..steps) {
             val u = i.toFloat() / steps
@@ -280,7 +411,7 @@ object LiquidGlassWallpaperRenderer {
         }
         bodyPath.close()
 
-        val bodyPaint = ditherPaint().apply {
+        val bodyPaint = sc.fillPaint.apply {
             shader = LinearGradient(
                 0f, baseY - amp, 0f, baseY + thickness + amp,
                 intArrayOf(topColor, midColor, botColor),
@@ -292,8 +423,8 @@ object LiquidGlassWallpaperRenderer {
 
         val minDim = min(w, h)
         // Subtle prism chromatic edge
-        val dispPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
+        val dispPaint = sc.strokePaint.apply {
+            shader = null
             strokeWidth = (minDim * 0.0085f).coerceIn(2.5f, 10f)
             color = dispersionColor
             strokeCap = Paint.Cap.ROUND
@@ -304,8 +435,7 @@ object LiquidGlassWallpaperRenderer {
         canvas.restore()
 
         // Crisp specular white glass crest
-        val crestPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
+        val crestPaint = sc.strokePaint.apply {
             strokeWidth = (minDim * 0.0038f).coerceIn(1.4f, 4.5f)
             shader = LinearGradient(
                 0f, baseY, w, baseY,
@@ -332,7 +462,8 @@ object LiquidGlassWallpaperRenderer {
         minDim: Float,
     ) {
         val steps = 32
-        val path = Path()
+        val sc = scratch()
+        val path = sc.pathA.apply { reset() }
         val cy = h * yFrac
         val amp = h * 0.028f
         for (i in 0..steps) {
@@ -341,8 +472,7 @@ object LiquidGlassWallpaperRenderer {
             val y = cy + sin(u * TWO_PI * 1.6f + phase) * amp + cos(u * TWO_PI * 2.9f - phase * 0.8f) * amp * 0.35f
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
+        val paint = sc.strokePaint.apply {
             strokeWidth = (minDim * 0.0028f).coerceIn(1.2f, 3.2f)
             shader = LinearGradient(
                 0f, cy, w, cy,
@@ -506,8 +636,9 @@ object LiquidGlassWallpaperRenderer {
         val amp = h * ampFrac
         val bandH = h * bandHFrac
 
-        val ridgePath = Path()
-        val fillPath = Path()
+        val sc = scratch()
+        val ridgePath = sc.pathA.apply { reset() }
+        val fillPath = sc.pathB.apply { reset() }
 
         for (i in 0..steps) {
             val u = i.toFloat() / steps
@@ -533,7 +664,7 @@ object LiquidGlassWallpaperRenderer {
         }
         fillPath.close()
 
-        val fillPaint = ditherPaint().apply {
+        val fillPaint = sc.fillPaint.apply {
             shader = LinearGradient(
                 0f, baseY - amp, 0f, baseY + bandH + amp,
                 intArrayOf(bodyTop, bodyMid, bodyBot),
@@ -545,8 +676,7 @@ object LiquidGlassWallpaperRenderer {
 
         // Luminous filament crest along the top edge of the curtain
         val minDim = min(w, h)
-        val ridgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
+        val ridgePaint = sc.strokePaint.apply {
             strokeWidth = (minDim * 0.0042f).coerceIn(1.5f, 5f)
             shader = LinearGradient(
                 0f, baseY, w, baseY,
@@ -941,7 +1071,10 @@ object LiquidGlassWallpaperRenderer {
     // Shared helpers
     // =========================================================================
 
-    private fun ditherPaint(): Paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
+    private fun ditherPaint(): Paint = scratch().fillPaint.apply {
+        shader = null
+        color = Color.WHITE
+    }
 
     private fun drawRadialBloom(
         canvas: Canvas,
@@ -952,7 +1085,7 @@ object LiquidGlassWallpaperRenderer {
         midColor: Int,
     ) {
         val r = radius.coerceAtLeast(1f)
-        val p = ditherPaint().apply {
+        val p = scratch().fillPaint.apply {
             shader = RadialGradient(
                 cx, cy, r,
                 intArrayOf(centerColor, midColor, Color.TRANSPARENT),
@@ -961,5 +1094,58 @@ object LiquidGlassWallpaperRenderer {
             )
         }
         canvas.drawCircle(cx, cy, r, p)
+    }
+
+    /**
+     * Fast frosted-glass approximation shared by Wallpaper Studio and the Live Wallpaper Service:
+     * downsamples smoothly and applies two separable box-blur passes.
+     */
+    fun createSoftBlurredCopy(src: Bitmap, downsampleDivisor: Int = 10): Bitmap {
+        val safeDiv = downsampleDivisor.coerceIn(4, 16)
+        val smallW = (src.width / safeDiv).coerceIn(48, 140)
+        val smallH = (src.height / safeDiv).coerceIn(48, 220)
+        val scaled = Bitmap.createScaledBitmap(src, smallW, smallH, true)
+        val pixels = IntArray(smallW * smallH)
+        val temp = IntArray(smallW * smallH)
+        scaled.getPixels(pixels, 0, smallW, 0, 0, smallW, smallH)
+
+        val radius = 3
+        val div = radius * 2 + 1
+        repeat(2) {
+            for (y in 0 until smallH) {
+                val row = y * smallW
+                for (x in 0 until smallW) {
+                    var r = 0
+                    var g = 0
+                    var b = 0
+                    for (k in -radius..radius) {
+                        val px = pixels[row + (x + k).coerceIn(0, smallW - 1)]
+                        r += (px shr 16) and 0xFF
+                        g += (px shr 8) and 0xFF
+                        b += px and 0xFF
+                    }
+                    temp[row + x] = (0xFF shl 24) or ((r / div) shl 16) or ((g / div) shl 8) or (b / div)
+                }
+            }
+            for (x in 0 until smallW) {
+                for (y in 0 until smallH) {
+                    var r = 0
+                    var g = 0
+                    var b = 0
+                    for (k in -radius..radius) {
+                        val px = temp[(y + k).coerceIn(0, smallH - 1) * smallW + x]
+                        r += (px shr 16) and 0xFF
+                        g += (px shr 8) and 0xFF
+                        b += px and 0xFF
+                    }
+                    pixels[y * smallW + x] = (0xFF shl 24) or ((r / div) shl 16) or ((g / div) shl 8) or (b / div)
+                }
+            }
+        }
+
+        val out = Bitmap.createBitmap(smallW, smallH, Bitmap.Config.ARGB_8888)
+        out.setPixels(pixels, 0, smallW, 0, 0, smallW, smallH)
+        if (scaled !== src) scaled.recycle()
+        return out
     }
 }

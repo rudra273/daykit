@@ -6,8 +6,6 @@ import android.content.Context
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,17 +21,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.TrackChanges
-import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Icon
@@ -71,12 +67,11 @@ import com.daykit.core.designsystem.components.AccentIconTile
 import com.daykit.core.designsystem.components.AppCard
 import com.daykit.core.designsystem.components.AppTopBar
 import com.daykit.core.designsystem.components.BetaBadge
-import com.daykit.core.designsystem.components.EmptyState
-import com.daykit.core.designsystem.components.FilterChipButton
 import com.daykit.core.designsystem.components.PrimaryButton
 import com.daykit.core.designsystem.components.SectionHeader
 import com.daykit.core.designsystem.components.SegmentedControl
 import com.daykit.core.designsystem.extendedColors
+import com.daykit.core.designsystem.isAppInDarkTheme
 import com.daykit.feature.eventlight.data.EventLightGradientStops
 import com.daykit.feature.eventlight.service.EventLightRingCanvas
 import com.daykit.feature.widget.DayflowWidgetProvider
@@ -84,7 +79,6 @@ import com.daykit.feature.widget.EventLightWidgetProvider
 import com.daykit.feature.widget.ExpenseQuickAddWidgetProvider
 import com.daykit.feature.widget.HabitCheckInWidgetProvider
 import com.daykit.feature.widget.ReminderWidgetProvider
-import com.daykit.feature.widget.WeatherGlassWidgetProvider
 import kotlinx.coroutines.launch
 
 private enum class CanvasSection(val label: String) {
@@ -131,12 +125,12 @@ fun CanvasScreen(
         listOf(
             CanvasWidgetItem(
                 id = "dayflow",
-                title = "Pomodoro Timer",
-                toolName = "Dayflow",
-                description = "Start, pause, or take a 5-minute break with a live progress ring right from your home screen.",
+                title = "Focus Timer",
+                toolName = "Focus",
+                description = "Start, pause, or track Pomodoro and Minimal Screen focus sessions with a live progress ring on your home screen.",
                 sizeLabel = "2 × 3",
-                icon = Icons.Rounded.AutoAwesome,
-                accent = { MaterialTheme.extendedColors.accents.indigo },
+                icon = Icons.Rounded.HourglassTop,
+                accent = { MaterialTheme.extendedColors.accents.red },
                 providerClass = DayflowWidgetProvider::class.java,
             ),
             CanvasWidgetItem(
@@ -444,7 +438,7 @@ private fun DayKitToolMiniPreview(
     widgetId: String,
     accent: Color,
 ) {
-    val isDark = isSystemInDarkTheme()
+    val isDark = isAppInDarkTheme()
     val cardBg = if (isDark) Color(0xFF17191D) else Color(0xFFF7F7F5)
     val fg = if (isDark) Color(0xFFF3F4F6) else Color(0xFF14161A)
     val muted = if (isDark) Color(0xFF8E95A2) else Color(0xFF7B808A)

@@ -260,11 +260,17 @@
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_reminders_info" />
         </receiver>
         <receiver
+            android:name=".feature.widget.WeatherWidgetActionReceiver"
+            android:exported="false" />
+        <receiver
             android:name=".feature.widget.WeatherGlassWidgetProvider"
             android:label="@string/widget_weather_glass_title"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -294,7 +300,6 @@
                 <action android:name="android.intent.action.DATE_CHANGED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-                <action android:name="com.daykit.feature.widget.ACTION_CLOCK_MINUTE_TICK" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -311,12 +316,14 @@
                 <action android:name="android.intent.action.DATE_CHANGED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-                <action android:name="com.daykit.feature.widget.ACTION_CLOCK_MINUTE_TICK" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_glass_clock_info" />
         </receiver>
+        <receiver
+            android:name=".feature.widget.StepsWidgetActionReceiver"
+            android:exported="false" />
         <receiver
             android:name=".feature.widget.StepsChartWidgetProvider"
             android:label="@string/widget_steps_chart_title"
@@ -326,9 +333,6 @@
                 <action android:name="android.intent.action.DATE_CHANGED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-                <action android:name="com.daykit.feature.widget.ACTION_STEPS_TOGGLE_SESSION" />
-                <action android:name="com.daykit.feature.widget.ACTION_STEPS_SELECT_BAR" />
-                <action android:name="com.daykit.feature.widget.ACTION_STEPS_SESSION_TICK" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -340,6 +344,8 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.ACTION_POWER_CONNECTED" />
+                <action android:name="android.intent.action.ACTION_POWER_DISCONNECTED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -353,6 +359,7 @@
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="android.intent.action.DATE_CHANGED" />
                 <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

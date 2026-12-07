@@ -6,6 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,10 +18,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -26,7 +27,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,8 +34,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,16 +47,16 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Wallpaper
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,42 +66,73 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.daykit.DayKitApplication
+import com.daykit.core.designsystem.HapticStore
+import com.daykit.core.designsystem.LocalReduceMotion
 import com.daykit.core.designsystem.Spacing
+import com.daykit.core.designsystem.components.AppBottomSheet
 import com.daykit.core.designsystem.components.FilterChipButton
 import com.daykit.core.designsystem.components.PrimaryButton
 import com.daykit.core.designsystem.extendedColors
+import com.daykit.core.designsystem.isAppInDarkTheme
 import com.daykit.feature.dailywidgets.DailyWidgetDataProvider
 import com.daykit.feature.dailywidgets.DailyWidgetStyle
 import com.daykit.feature.dailywidgets.DailyWidgetType
 import com.daykit.feature.dailywidgets.WallpaperLayoutPrefs
 import com.daykit.feature.dailywidgets.WallpaperWidgetSlot
+import com.daykit.feature.dailywidgets.WidgetSurfaceTheme
+import com.daykit.feature.wallpaper.BlackHoleConfig
+import com.daykit.feature.wallpaper.BlackHolePalette
+import com.daykit.feature.wallpaper.BlackHolePrefs
 import com.daykit.feature.wallpaper.LiquidGlassWallpaperRenderer
+import com.daykit.feature.wallpaper.ShaderWallpaperConfig
+import com.daykit.feature.wallpaper.ShaderWallpaperPrefs
+import com.daykit.feature.wallpaper.ShaderWallpaperRegistry
+import com.daykit.feature.wallpaper.ShaderWallpaperSpec
 import com.daykit.feature.wallpaper.WallpaperPreset
 import com.daykit.feature.wallpaper.WeatherGlassWallpaperService
+import com.daykit.feature.weather.WeatherCloudPuffCache
+import com.daykit.feature.weather.WeatherGlassRenderer
 import com.daykit.feature.weather.WeatherPrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.roundToInt
+
+private const val SNAP_THRESHOLD = 0.018f
+private val SNAP_Y_TARGETS = floatArrayOf(0.25f, 0.50f, 0.75f)
+
+private enum class BlackHoleTuneParam(val label: String) {
+    SIZE("Size"),
+    TILT("Tilt"),
+    SPIN("Spin"),
+    GLOW("Glow"),
+    STARS("Stars"),
+    POSITION("Position"),
+}
 
 private fun isDayKitLiveWallpaperActive(context: Context): Boolean {
     return runCatching {
@@ -122,9 +151,9 @@ private fun markExpectingActivityResult(context: Context) {
 
 /**
  * Interactive Multi-Widget Live Wallpaper Studio under Canvas -> Wallpapers.
- * Lets the user pick a background photo, add multiple Liquid Glass & Solid widgets via "+ Widget",
- * drag-and-drop to position & resize each widget directly on a phone preview, apply the 60fps
- * Live Wallpaper, or remove it cleanly.
+ * Features pixel-aligned frosted blur previews, real Glass Weather rendering,
+ * magnetic snap-to-center/thirds alignment guides with haptics, Home safe-zone overlay,
+ * per-widget Light/Dark overrides, and optional dim control for custom user photos.
  */
 @Composable
 fun WallpaperStudioSection(
@@ -134,7 +163,9 @@ fun WallpaperStudioSection(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val isDark = isSystemInDarkTheme()
+    val haptic = LocalHapticFeedback.current
+    val isDark = isAppInDarkTheme()
+    val reduceMotion = LocalReduceMotion.current
 
     val snapshot = remember(refreshTrigger) { WeatherPrefs.loadSnapshot(context) }
     val useFahrenheit = remember(refreshTrigger) { WeatherPrefs.useFahrenheit(context) }
@@ -145,17 +176,38 @@ fun WallpaperStudioSection(
         mutableStateOf(WallpaperPreset.fromId(WeatherPrefs.wallpaperPresetId(context)))
     }
     var onlyOnFirstPage by remember { mutableStateOf(WeatherPrefs.onlyOnFirstPage(context)) }
+    var wallpaperDim by remember { mutableFloatStateOf(WeatherPrefs.wallpaperDim(context)) }
+    var blackHoleConfig by remember { mutableStateOf(BlackHolePrefs.load(context)) }
+    var shaderConfigs by remember { mutableStateOf(ShaderWallpaperPrefs.loadAll(context)) }
+    var showBlackHoleControls by remember { mutableStateOf(selectedPreset == WallpaperPreset.LIVE_BLACK_HOLE) }
+    var showShaderControls by remember { mutableStateOf(selectedPreset?.hasShaderStudio == true) }
+    var activeBhParam by remember { mutableStateOf(BlackHoleTuneParam.SIZE) }
+    var activeShaderParamIdx by remember { mutableIntStateOf(0) }
+    var showSafeZones by remember { mutableStateOf(false) }
+    var showDimSlider by remember { mutableStateOf(false) }
     var slots by remember { mutableStateOf(WallpaperLayoutPrefs.loadSlots(context)) }
     var selectedUid by remember { mutableStateOf(slots.firstOrNull()?.uid) }
-    var showAddWidgetDialog by remember { mutableStateOf(false) }
+    var showAddWidgetSheet by remember { mutableStateOf(false) }
+
+    // Active drag snap guides (null when not snapped)
+    var snapGuideX by remember { mutableStateOf<Float?>(null) }
+    var snapGuideY by remember { mutableStateOf<Float?>(null) }
 
     var isLiveActive by remember(refreshTrigger) { mutableStateOf(isDayKitLiveWallpaperActive(context)) }
     var isRemoving by remember { mutableStateOf(false) }
     var isApplyingStatic by remember { mutableStateOf(false) }
 
+    var cloudPuffs by remember { mutableStateOf<List<Bitmap>?>(WeatherCloudPuffCache.getOrNull()) }
+    LaunchedEffect(Unit) {
+        if (cloudPuffs == null) {
+            cloudPuffs = WeatherCloudPuffCache.warmUp()
+        }
+    }
+    val weatherRenderer = remember { WeatherGlassRenderer() }
+
     var liveAnimSeconds by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(selectedPreset) {
-        if (selectedPreset?.isLive == true) {
+    LaunchedEffect(selectedPreset, reduceMotion) {
+        if (selectedPreset?.isLive == true && !reduceMotion) {
             var startNanos = 0L
             while (true) {
                 withFrameNanos { frameNanos ->
@@ -164,36 +216,43 @@ fun WallpaperStudioSection(
                 }
             }
         } else {
-            liveAnimSeconds = 0f
+            liveAnimSeconds = 1.8f
         }
     }
 
-    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    // Minute-aligned clock for studio previews (avoids 1s full-studio recomposition)
+    var minuteNowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
-            nowMillis = System.currentTimeMillis()
-            delay(1000L)
+            val now = System.currentTimeMillis()
+            minuteNowMillis = now
+            val waitMs = (60_000L - (now % 60_000L) + 120L).coerceIn(500L, 60_500L)
+            delay(waitMs)
         }
     }
 
-    val solarState = remember(refreshTrigger, nowMillis / 60_000L) {
-        DailyWidgetDataProvider.loadSolarArcState(context, nowMillis)
+    val solarState = remember(refreshTrigger, minuteNowMillis) {
+        DailyWidgetDataProvider.loadSolarArcState(context, minuteNowMillis)
     }
-    val stepsState = remember(refreshTrigger, nowMillis / 60_000L) {
-        DailyWidgetDataProvider.loadStepsState(context, nowMillis)
+    val stepsState = remember(refreshTrigger, minuteNowMillis) {
+        DailyWidgetDataProvider.loadStepsState(context, minuteNowMillis)
     }
-    val batteryState = remember(refreshTrigger, nowMillis / 30_000L) {
+    val batteryState = remember(refreshTrigger, minuteNowMillis) {
         DailyWidgetDataProvider.loadBatteryState(context)
     }
-    val agendaState = remember(refreshTrigger, nowMillis / 60_000L) {
-        DailyWidgetDataProvider.loadAgendaState(nowMillis)
+    var agendaState by remember {
+        mutableStateOf(DailyWidgetDataProvider.loadAgendaState(context, minuteNowMillis))
+    }
+    LaunchedEffect(refreshTrigger, minuteNowMillis) {
+        agendaState = DailyWidgetDataProvider.loadAgendaStateAsync(context, minuteNowMillis)
     }
 
     var previewBgBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var previewBlurBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var photoThumbBitmap by remember { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(photoVersion, hasWallpaperPhoto, selectedPreset) {
         val preset = selectedPreset
-        previewBgBitmap = when {
+        val nextBg = when {
             preset != null && preset.isLive -> null
             preset != null && !preset.isLive -> withContext(Dispatchers.Default) {
                 LiquidGlassWallpaperRenderer.renderBitmap(preset, 540, 1170)
@@ -207,6 +266,15 @@ fun WallpaperStudioSection(
             }
             else -> null
         }
+        val nextBlur = if (nextBg != null) {
+            withContext(Dispatchers.Default) {
+                LiquidGlassWallpaperRenderer.createSoftBlurredCopy(nextBg, downsampleDivisor = 8)
+            }
+        } else {
+            null
+        }
+        previewBgBitmap = nextBg
+        previewBlurBitmap = nextBlur
         photoThumbBitmap = if (hasWallpaperPhoto) {
             withContext(Dispatchers.IO) {
                 val file = WeatherPrefs.wallpaperPhotoFile(context)
@@ -240,8 +308,32 @@ fun WallpaperStudioSection(
 
     fun selectPreset(preset: WallpaperPreset) {
         selectedPreset = preset
+        showDimSlider = false
+        showBlackHoleControls = preset == WallpaperPreset.LIVE_BLACK_HOLE
+        showShaderControls = preset.hasShaderStudio
+        activeShaderParamIdx = 0
+        if (preset == WallpaperPreset.LIVE_BLACK_HOLE || preset.hasShaderStudio) {
+            selectedUid = null
+        }
         WeatherPrefs.setWallpaperPreset(context, preset.id)
         photoVersion = WeatherPrefs.wallpaperPhotoVersion(context)
+    }
+
+    fun updateBlackHole(transform: (BlackHoleConfig) -> BlackHoleConfig) {
+        val next = transform(blackHoleConfig).clamped()
+        blackHoleConfig = next
+        BlackHolePrefs.save(context, next)
+    }
+
+    fun updateShaderConfig(
+        preset: WallpaperPreset,
+        transform: (ShaderWallpaperConfig) -> ShaderWallpaperConfig,
+    ) {
+        val spec = ShaderWallpaperRegistry.specFor(preset) ?: return
+        val current = shaderConfigs[preset] ?: spec.defaultConfig()
+        val next = transform(current).clamped()
+        shaderConfigs = shaderConfigs + (preset to next)
+        ShaderWallpaperPrefs.save(context, preset, next)
     }
 
     fun selectPhotoBackdrop() {
@@ -268,10 +360,9 @@ fun WallpaperStudioSection(
     }
 
     fun addWidget(type: DailyWidgetType) {
-        // Pick a smart non-overlapping vertical slot based on current count
         val candidateYs = listOf(0.24f, 0.52f, 0.78f, 0.38f, 0.66f)
         val chosenY = candidateYs.firstOrNull { cy ->
-            slots.none { kotlin.math.abs(it.centerY - cy) < 0.14f }
+            slots.none { abs(it.centerY - cy) < 0.14f }
         } ?: (0.25f + (slots.size % 4) * 0.18f).coerceAtMost(0.82f)
 
         val newSlot = WallpaperWidgetSlot(
@@ -293,8 +384,7 @@ fun WallpaperStudioSection(
     }
 
     val selectedSlot = slots.firstOrNull { it.uid == selectedUid }
-    val tempText = "${snapshot.displayTemp(useFahrenheit)}${snapshot.unitSymbol(useFahrenheit)}"
-    val highLowText = "H:${snapshot.displayHigh(useFahrenheit)}°  L:${snapshot.displayLow(useFahrenheit)}°"
+    val blurPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
 
     Column(
         modifier = modifier
@@ -312,7 +402,7 @@ fun WallpaperStudioSection(
         ) {
             Text(
                 text = when {
-                    slots.isEmpty() -> "Pick a photo & tap + Widget"
+                    slots.isEmpty() -> "Pick a backdrop & tap + Widget"
                     selectedSlot != null -> "Drag ${selectedSlot.type.title} · ${slots.size} on canvas"
                     else -> "Tap a widget to select or drag (${slots.size})"
                 },
@@ -366,6 +456,7 @@ fun WallpaperStudioSection(
 
             val activeLivePreset = selectedPreset?.takeIf { it.isLive }
             val bg = previewBgBitmap
+            val blurredBg = previewBlurBitmap
             if (activeLivePreset != null) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     drawIntoCanvas { canvas ->
@@ -375,6 +466,10 @@ fun WallpaperStudioSection(
                             width = size.width,
                             height = size.height,
                             timeSeconds = liveAnimSeconds,
+                            blackHoleConfig = blackHoleConfig,
+                            shaderConfig = shaderConfigs[activeLivePreset],
+                            pageOffset = 0.5f,
+                            solarProgress = solarState.curveProgress,
                         )
                     }
                 }
@@ -385,6 +480,13 @@ fun WallpaperStudioSection(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
+                if (selectedPreset == null && wallpaperDim > 0.005f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = wallpaperDim)),
+                    )
+                }
             }
 
             slots.forEach { slot ->
@@ -396,6 +498,7 @@ fun WallpaperStudioSection(
                 val cornerDp = when (slot.type) {
                     DailyWidgetType.GLASS_WEATHER -> cardWDp * 0.22f
                     DailyWidgetType.SOLAR_ARC -> minOf(cardWDp, cardHDp) * 0.22f
+                    DailyWidgetType.LIQUID_GLASS_CLOCK -> cardHDp * 0.24f
                     else -> cardHDp * 0.18f
                 }
                 val cardShape = RoundedCornerShape(cornerDp)
@@ -425,103 +528,163 @@ fun WallpaperStudioSection(
                             detectTapGestures { selectedUid = slot.uid }
                         }
                         .pointerInput(slot.uid, frameW, frameH) {
+                            var rawX = 0.5f
+                            var rawY = 0.3f
                             detectDragGestures(
-                                onDragStart = { selectedUid = slot.uid },
+                                onDragStart = {
+                                    selectedUid = slot.uid
+                                    rawX = latestSlot.centerX
+                                    rawY = latestSlot.centerY
+                                },
+                                onDragEnd = {
+                                    snapGuideX = null
+                                    snapGuideY = null
+                                },
+                                onDragCancel = {
+                                    snapGuideX = null
+                                    snapGuideY = null
+                                },
                             ) { change, dragAmount ->
                                 change.consume()
                                 val cur = latestSlot
-                                val nextX = (cur.centerX + dragAmount.x / frameW).coerceIn(0.10f, 0.90f)
-                                val nextY = (cur.centerY + dragAmount.y / frameH).coerceIn(0.08f, 0.92f)
-                                updateSlot(cur.uid) { it.copy(centerX = nextX, centerY = nextY) }
+                                rawX = (rawX + dragAmount.x / frameW).coerceIn(0.10f, 0.90f)
+                                rawY = (rawY + dragAmount.y / frameH).coerceIn(0.08f, 0.92f)
+
+                                val snappedX = if (abs(rawX - 0.50f) < SNAP_THRESHOLD) 0.50f else rawX
+                                val snappedY = SNAP_Y_TARGETS.firstOrNull { abs(rawY - it) < SNAP_THRESHOLD } ?: rawY
+
+                                val nextGuideX = if (snappedX == 0.50f) 0.50f else null
+                                val nextGuideY = if (snappedY != rawY) snappedY else null
+                                if ((nextGuideX != null && snapGuideX == null) ||
+                                    (nextGuideY != null && snapGuideY == null)
+                                ) {
+                                    if (HapticStore.get(context)) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+                                snapGuideX = nextGuideX
+                                snapGuideY = nextGuideY
+
+                                updateSlot(cur.uid) { it.copy(centerX = snappedX, centerY = snappedY) }
                             }
                         },
                 ) {
-                    if (slot.type.style == DailyWidgetStyle.LIQUID_GLASS && bg != null && !bg.isRecycled) {
-                        Image(
-                            bitmap = bg.asImageBitmap(),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .blur(8.dp),
-                        )
+                    // Pixel-aligned frosted blur behind Liquid Glass slots (matches Live Wallpaper 1:1)
+                    if (slot.type.style == DailyWidgetStyle.LIQUID_GLASS &&
+                        blurredBg != null && !blurredBg.isRecycled
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            drawIntoCanvas { c ->
+                                val nc = c.nativeCanvas
+                                nc.save()
+                                nc.translate(-leftPx, -topPx)
+                                val bw = blurredBg.width.toFloat()
+                                val bh = blurredBg.height.toFloat()
+                                val scale = max(frameW / bw, frameH / bh)
+                                val sw = bw * scale
+                                val sh = bh * scale
+                                val dl = (frameW - sw) * 0.5f
+                                val dt = (frameH - sh) * 0.5f
+                                nc.drawBitmap(
+                                    blurredBg,
+                                    Rect(0, 0, blurredBg.width, blurredBg.height),
+                                    RectF(dl, dt, dl + sw, dt + sh),
+                                    blurPaint,
+                                )
+                                nc.restore()
+                            }
+                        }
                     }
 
                     if (slot.type == DailyWidgetType.GLASS_WEATHER) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color(0xFF14202F).copy(alpha = 0.45f))
-                                .border(1.25.dp, Color.White.copy(alpha = 0.72f), cardShape)
-                                .padding(cardWDp * 0.105f),
-                        ) {
-                            val textScale = (slot.widthFraction / 0.68f).coerceIn(0.50f, 1.25f)
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                Text(
-                                    text = snapshot.city,
-                                    color = Color.White.copy(alpha = 0.92f),
-                                    fontSize = (11f * textScale).sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = tempText,
-                                    color = Color.White,
-                                    fontSize = (24f * textScale).sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                )
-                                Spacer(Modifier.weight(1f))
-                                Text(
-                                    text = snapshot.conditionLabel,
-                                    color = Color.White,
-                                    fontSize = (10.5f * textScale).sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                )
-                                Text(
-                                    text = highLowText,
-                                    color = Color.White.copy(alpha = 0.86f),
-                                    fontSize = (9f * textScale).sp,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
+                        StaticGlassWeatherPreview(
+                            snapshot = snapshot,
+                            useFahrenheit = useFahrenheit,
+                            puffs = cloudPuffs,
+                            renderer = weatherRenderer,
+                            nowMillis = minuteNowMillis,
+                            transparentOverWallpaper = true,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     } else {
+                        val slotDark = slot.surfaceTheme.resolveDark(
+                            selectedPreset?.effectiveIsDark(shaderConfigs[selectedPreset]) ?: isDark,
+                        )
                         DailyWidgetLivePreview(
                             type = slot.type,
-                            nowMillis = nowMillis,
+                            nowMillis = minuteNowMillis,
                             solarState = solarState,
                             stepsState = stepsState,
                             batteryState = batteryState,
                             agendaState = agendaState,
-                            darkSurface = selectedPreset?.isDark ?: isDark,
+                            darkSurface = slotDark,
                             overWallpaperBlur = slot.type.style == DailyWidgetStyle.LIQUID_GLASS &&
-                                (bg != null || activeLivePreset != null),
+                                (blurredBg != null || activeLivePreset != null),
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
 
-                    // Quick remove badge when selected
+                    // Generous corner remove button when selected
                     if (isSelected) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(4.dp)
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xCC111418))
+                                .size(32.dp)
                                 .clickable { removeSlot(slot.uid) },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                Icons.Rounded.Close,
-                                contentDescription = "Remove widget",
-                                tint = Color.White,
-                                modifier = Modifier.size(13.dp),
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xD9111418))
+                                    .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Remove widget",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
                         }
+                    }
+                }
+            }
+
+            // Optional Home Screen safe-zone overlay (status bar + launcher dock)
+            if (showSafeZones) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                    val guideColor = Color.White.copy(alpha = 0.36f)
+                    val topSafeY = size.height * 0.08f
+                    val dockTopY = size.height * 0.84f
+                    drawLine(guideColor, Offset(0f, topSafeY), Offset(size.width, topSafeY), strokeWidth = 1.5f, pathEffect = dash)
+                    drawLine(guideColor, Offset(0f, dockTopY), Offset(size.width, dockTopY), strokeWidth = 1.5f, pathEffect = dash)
+                    // 4 mock dock icon outlines
+                    val dockR = size.width * 0.068f
+                    val dockY = size.height * 0.91f
+                    for (i in 0 until 4) {
+                        val cx = size.width * (0.18f + i * 0.213f)
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.20f),
+                            radius = dockR,
+                            center = Offset(cx, dockY),
+                        )
+                    }
+                }
+            }
+
+            // Live magnetic snap guides while dragging
+            if (snapGuideX != null || snapGuideY != null) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val snapColor = Color(0xFF4CE8FF).copy(alpha = 0.82f)
+                    snapGuideX?.let { gx ->
+                        drawLine(snapColor, Offset(size.width * gx, 0f), Offset(size.width * gx, size.height), strokeWidth = 2f)
+                    }
+                    snapGuideY?.let { gy ->
+                        drawLine(snapColor, Offset(0f, size.height * gy), Offset(size.width, size.height * gy), strokeWidth = 2f)
                     }
                 }
             }
@@ -529,9 +692,11 @@ fun WallpaperStudioSection(
 
         Spacer(Modifier.height(Spacing.sm))
 
-        // DayKit procedural Liquid Glass wallpapers (2 Live + 2 Static, Light & Dark) + User Photo
+        // DayKit procedural Liquid Glass & GPU Shader wallpapers + User Photo
         WallpaperBackdropStrip(
             selectedPreset = selectedPreset,
+            blackHoleConfig = blackHoleConfig,
+            shaderConfigs = shaderConfigs,
             hasPhoto = hasWallpaperPhoto,
             photoThumb = photoThumbBitmap,
             onSelectPreset = ::selectPreset,
@@ -540,7 +705,7 @@ fun WallpaperStudioSection(
 
         Spacer(Modifier.height(Spacing.xs))
 
-        // Studio control chips: + Widget, Pick Photo, Page mode, Clear Photo, Clear Widgets
+        // Studio control chips
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -551,8 +716,36 @@ fun WallpaperStudioSection(
             FilterChipButton(
                 text = "+ Widget",
                 selected = true,
-                onClick = { showAddWidgetDialog = true },
+                onClick = { showAddWidgetSheet = true },
             )
+            if (selectedPreset == WallpaperPreset.LIVE_BLACK_HOLE) {
+                FilterChipButton(
+                    text = "Tune Black Hole",
+                    selected = showBlackHoleControls && selectedUid == null,
+                    onClick = {
+                        if (selectedUid != null) {
+                            selectedUid = null
+                            showBlackHoleControls = true
+                        } else {
+                            showBlackHoleControls = !showBlackHoleControls
+                        }
+                    },
+                )
+            } else if (selectedPreset?.hasShaderStudio == true) {
+                val activeShaderPreset = selectedPreset!!
+                FilterChipButton(
+                    text = "Tune ${activeShaderPreset.title}",
+                    selected = showShaderControls && selectedUid == null,
+                    onClick = {
+                        if (selectedUid != null) {
+                            selectedUid = null
+                            showShaderControls = true
+                        } else {
+                            showShaderControls = !showShaderControls
+                        }
+                    },
+                )
+            }
             FilterChipButton(
                 text = if (hasWallpaperPhoto) "Change Photo" else "Pick Photo",
                 selected = selectedPreset == null && hasWallpaperPhoto,
@@ -572,6 +765,21 @@ fun WallpaperStudioSection(
                     WeatherPrefs.setOnlyOnFirstPage(context, next)
                 },
             )
+            FilterChipButton(
+                text = "Guides",
+                selected = showSafeZones,
+                onClick = { showSafeZones = !showSafeZones },
+            )
+            if (selectedPreset == null && hasWallpaperPhoto) {
+                FilterChipButton(
+                    text = if (wallpaperDim > 0.01f) "Dim ${(wallpaperDim * 100).roundToInt()}%" else "Dim",
+                    selected = showDimSlider || wallpaperDim > 0.01f,
+                    onClick = {
+                        showDimSlider = !showDimSlider
+                        if (showDimSlider) selectedUid = null
+                    },
+                )
+            }
             if (hasWallpaperPhoto) {
                 Text(
                     text = "Clear Photo",
@@ -582,6 +790,7 @@ fun WallpaperStudioSection(
                         .clickable {
                             WeatherPrefs.clearWallpaperPhoto(context)
                             hasWallpaperPhoto = false
+                            showDimSlider = false
                             photoVersion = WeatherPrefs.wallpaperPhotoVersion(context)
                         }
                         .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -632,15 +841,80 @@ fun WallpaperStudioSection(
                     )
                 }
                 Spacer(Modifier.height(Spacing.xs))
+            } else if (selectedSlot.type == DailyWidgetType.BENTO_BATTERY ||
+                selectedSlot.type == DailyWidgetType.BENTO_AGENDA
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    WidgetSurfaceTheme.entries.forEach { theme ->
+                        FilterChipButton(
+                            text = theme.label,
+                            selected = selectedSlot.surfaceTheme == theme,
+                            onClick = {
+                                updateSlot(selectedSlot.uid) { it.copy(surfaceTheme = theme) }
+                            },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(Spacing.xs))
             }
+
             val normalizedSize = ((selectedSlot.widthFraction - 0.34f) / (0.94f - 0.34f)).coerceIn(0f, 1f)
-            WallpaperSizeSlider(
+            CanvasControlSlider(
                 label = "${selectedSlot.type.title} Size",
                 value = normalizedSize,
                 valueLabel = "${(selectedSlot.widthFraction * 100).roundToInt()}%",
                 onValueChange = { frac ->
                     val nextW = 0.34f + (0.94f - 0.34f) * frac.coerceIn(0f, 1f)
                     updateSlot(selectedSlot.uid) { it.copy(widthFraction = nextW) }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else if (selectedPreset == WallpaperPreset.LIVE_BLACK_HOLE && showBlackHoleControls) {
+            Spacer(Modifier.height(Spacing.xs))
+            BlackHoleControlsPanel(
+                config = blackHoleConfig,
+                activeParam = activeBhParam,
+                onSelectParam = { activeBhParam = it },
+                onUpdate = ::updateBlackHole,
+                onReset = {
+                    val reset = BlackHolePrefs.reset(context)
+                    blackHoleConfig = reset
+                    onShowMessage("Black Hole reset to Gargantua default")
+                },
+            )
+        } else if (selectedPreset?.hasShaderStudio == true && showShaderControls) {
+            val activeShaderPreset = selectedPreset!!
+            val spec = ShaderWallpaperRegistry.specFor(activeShaderPreset)
+            if (spec != null) {
+                val currentConfig = shaderConfigs[activeShaderPreset] ?: spec.defaultConfig()
+                Spacer(Modifier.height(Spacing.xs))
+                ShaderWallpaperControlsPanel(
+                    spec = spec,
+                    config = currentConfig,
+                    activeParamIndex = activeShaderParamIdx.coerceIn(0, spec.params.lastIndex),
+                    onSelectParam = { activeShaderParamIdx = it },
+                    onUpdate = { transform -> updateShaderConfig(activeShaderPreset, transform) },
+                    onReset = {
+                        val reset = ShaderWallpaperPrefs.reset(context, activeShaderPreset)
+                        shaderConfigs = shaderConfigs + (activeShaderPreset to reset)
+                        onShowMessage("${activeShaderPreset.title} reset to defaults")
+                    },
+                )
+            }
+        } else if (showDimSlider && selectedPreset == null && hasWallpaperPhoto) {
+            Spacer(Modifier.height(Spacing.xs))
+            CanvasControlSlider(
+                label = "Photo Dim",
+                value = (wallpaperDim / 0.55f).coerceIn(0f, 1f),
+                valueLabel = "${(wallpaperDim * 100).roundToInt()}%",
+                onValueChange = { frac ->
+                    val nextDim = (frac * 0.55f).coerceIn(0f, 0.55f)
+                    wallpaperDim = nextDim
+                    WeatherPrefs.setWallpaperDim(context, nextDim)
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -757,12 +1031,13 @@ fun WallpaperStudioSection(
         }
     }
 
-    if (showAddWidgetDialog) {
-        AddWallpaperWidgetDialog(
-            existingTypes = slots.map { it.type }.toSet(),
-            onDismiss = { showAddWidgetDialog = false },
+    if (showAddWidgetSheet) {
+        val countsByType = remember(slots) { slots.groupingBy { it.type }.eachCount() }
+        AddWallpaperWidgetSheet(
+            countsByType = countsByType,
+            onDismiss = { showAddWidgetSheet = false },
             onSelect = { type ->
-                showAddWidgetDialog = false
+                showAddWidgetSheet = false
                 addWidget(type)
                 onShowMessage("Added ${type.title} to wallpaper")
             },
@@ -771,16 +1046,330 @@ fun WallpaperStudioSection(
 }
 
 @Composable
+private fun BlackHoleControlsPanel(
+    config: BlackHoleConfig,
+    activeParam: BlackHoleTuneParam,
+    onSelectParam: (BlackHoleTuneParam) -> Unit,
+    onUpdate: ((BlackHoleConfig) -> BlackHoleConfig) -> Unit,
+    onReset: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        // Row 1: Ring color palette swatches
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BlackHolePalette.entries.forEach { pal ->
+                val active = config.palette == pal
+                val pillBg = if (active) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                } else {
+                    MaterialTheme.extendedColors.inputField
+                }
+                val pillBorder = if (active) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.extendedColors.divider
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(pillBg)
+                        .border(if (active) 1.5.dp else 1.dp, pillBorder, CircleShape)
+                        .clickable { onUpdate { it.copy(palette = pal) } }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(Color(pal.swatchColor))
+                            .border(1.dp, Color.White.copy(alpha = 0.65f), CircleShape),
+                    )
+                    Text(
+                        text = pal.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        // Row 2: Parameter tabs + Reset
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BlackHoleTuneParam.entries.forEach { param ->
+                FilterChipButton(
+                    text = param.label,
+                    selected = activeParam == param,
+                    onClick = { onSelectParam(param) },
+                )
+            }
+            Text(
+                text = "Reset",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.extendedColors.textMuted,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable { onReset() }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+        }
+
+        // Row 3: Live 60fps parameter slider
+        when (activeParam) {
+            BlackHoleTuneParam.SIZE -> {
+                val frac = ((config.size - BlackHoleConfig.MIN_SIZE) /
+                    (BlackHoleConfig.MAX_SIZE - BlackHoleConfig.MIN_SIZE)).coerceIn(0f, 1f)
+                CanvasControlSlider(
+                    label = "Black Hole Size",
+                    value = frac,
+                    valueLabel = "${(config.size * 100).roundToInt()}%",
+                    onValueChange = { f ->
+                        val next = BlackHoleConfig.MIN_SIZE +
+                            (BlackHoleConfig.MAX_SIZE - BlackHoleConfig.MIN_SIZE) * f
+                        onUpdate { it.copy(size = next) }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            BlackHoleTuneParam.TILT -> {
+                val frac = ((config.tilt - BlackHoleConfig.MIN_TILT) /
+                    (BlackHoleConfig.MAX_TILT - BlackHoleConfig.MIN_TILT)).coerceIn(0f, 1f)
+                CanvasControlSlider(
+                    label = "Disk Tilt Angle",
+                    value = frac,
+                    valueLabel = "${(config.tilt * 90f).roundToInt()}°",
+                    onValueChange = { f ->
+                        val next = BlackHoleConfig.MIN_TILT +
+                            (BlackHoleConfig.MAX_TILT - BlackHoleConfig.MIN_TILT) * f
+                        onUpdate { it.copy(tilt = next) }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            BlackHoleTuneParam.SPIN -> {
+                val frac = ((config.spinSpeed - BlackHoleConfig.MIN_SPIN) /
+                    (BlackHoleConfig.MAX_SPIN - BlackHoleConfig.MIN_SPIN)).coerceIn(0f, 1f)
+                CanvasControlSlider(
+                    label = "Orbital Spin Speed",
+                    value = frac,
+                    valueLabel = String.format(java.util.Locale.US, "%.1f×", config.spinSpeed),
+                    onValueChange = { f ->
+                        val next = BlackHoleConfig.MIN_SPIN +
+                            (BlackHoleConfig.MAX_SPIN - BlackHoleConfig.MIN_SPIN) * f
+                        onUpdate { it.copy(spinSpeed = next) }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            BlackHoleTuneParam.GLOW -> {
+                val frac = ((config.glowIntensity - BlackHoleConfig.MIN_GLOW) /
+                    (BlackHoleConfig.MAX_GLOW - BlackHoleConfig.MIN_GLOW)).coerceIn(0f, 1f)
+                CanvasControlSlider(
+                    label = "Accretion Glow",
+                    value = frac,
+                    valueLabel = "${(config.glowIntensity * 100).roundToInt()}%",
+                    onValueChange = { f ->
+                        val next = BlackHoleConfig.MIN_GLOW +
+                            (BlackHoleConfig.MAX_GLOW - BlackHoleConfig.MIN_GLOW) * f
+                        onUpdate { it.copy(glowIntensity = next) }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            BlackHoleTuneParam.STARS -> {
+                CanvasControlSlider(
+                    label = "Lensed Starfield",
+                    value = config.starDensity,
+                    valueLabel = "${(config.starDensity * 100).roundToInt()}%",
+                    onValueChange = { f -> onUpdate { it.copy(starDensity = f) } },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            BlackHoleTuneParam.POSITION -> {
+                val frac = ((config.offsetY - BlackHoleConfig.MIN_OFFSET_Y) /
+                    (BlackHoleConfig.MAX_OFFSET_Y - BlackHoleConfig.MIN_OFFSET_Y)).coerceIn(0f, 1f)
+                val pct = (config.offsetY * 100).roundToInt()
+                val label = when {
+                    abs(pct) <= 1 -> "Center"
+                    pct < 0 -> "Up ${-pct}%"
+                    else -> "Down $pct%"
+                }
+                CanvasControlSlider(
+                    label = "Vertical Position",
+                    value = frac,
+                    valueLabel = label,
+                    onValueChange = { f ->
+                        val next = BlackHoleConfig.MIN_OFFSET_Y +
+                            (BlackHoleConfig.MAX_OFFSET_Y - BlackHoleConfig.MIN_OFFSET_Y) * f
+                        onUpdate { it.copy(offsetY = next) }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShaderWallpaperControlsPanel(
+    spec: ShaderWallpaperSpec,
+    config: ShaderWallpaperConfig,
+    activeParamIndex: Int,
+    onSelectParam: (Int) -> Unit,
+    onUpdate: ((ShaderWallpaperConfig) -> ShaderWallpaperConfig) -> Unit,
+    onReset: () -> Unit,
+) {
+    val activePalette = spec.resolvePalette(config.paletteId)
+    val safeIndex = activeParamIndex.coerceIn(0, spec.params.lastIndex)
+    val activeParam = spec.params[safeIndex]
+    val activeValue = config.paramValue(safeIndex)
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        // Row 1: Curated shader palette swatches
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            spec.palettes.forEach { pal ->
+                val active = activePalette.id == pal.id
+                val pillBg = if (active) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                } else {
+                    MaterialTheme.extendedColors.inputField
+                }
+                val pillBorder = if (active) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.extendedColors.divider
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(pillBg)
+                        .border(if (active) 1.5.dp else 1.dp, pillBorder, CircleShape)
+                        .clickable { onUpdate { it.copy(paletteId = pal.id) } }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(Color(pal.swatchColor))
+                            .border(
+                                width = 1.dp,
+                                color = if (pal.isLight) Color.Black.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.65f),
+                                shape = CircleShape,
+                            ),
+                    )
+                    Text(
+                        text = pal.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        // Row 2: Parameter tabs + Reset
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            spec.params.forEachIndexed { idx, param ->
+                FilterChipButton(
+                    text = param.shortLabel,
+                    selected = safeIndex == idx,
+                    onClick = { onSelectParam(idx) },
+                )
+            }
+            Text(
+                text = "Reset",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.extendedColors.textMuted,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable { onReset() }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+        }
+
+        // Row 3: Live 60fps parameter slider
+        CanvasControlSlider(
+            label = activeParam.sliderLabel,
+            value = activeValue,
+            valueLabel = activeParam.formatValue(activeValue),
+            onValueChange = { next ->
+                onUpdate { it.withParam(safeIndex, next) }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
 private fun WallpaperBackdropStrip(
     selectedPreset: WallpaperPreset?,
+    blackHoleConfig: BlackHoleConfig,
+    shaderConfigs: Map<WallpaperPreset, ShaderWallpaperConfig>,
     hasPhoto: Boolean,
     photoThumb: Bitmap?,
     onSelectPreset: (WallpaperPreset) -> Unit,
     onSelectPhoto: () -> Unit,
 ) {
-    val presetThumbs = remember {
-        WallpaperPreset.entries.associateWith { preset ->
-            LiquidGlassWallpaperRenderer.renderBitmap(preset, 200, 132, timeSeconds = 1.8f).asImageBitmap()
+    var presetThumbs by remember { mutableStateOf<Map<WallpaperPreset, ImageBitmap>>(emptyMap()) }
+    val paletteSignature = remember(blackHoleConfig.palette, shaderConfigs) {
+        blackHoleConfig.palette.id + "|" + shaderConfigs.entries.joinToString(",") { "${it.key.id}:${it.value.paletteId}" }
+    }
+    LaunchedEffect(paletteSignature) {
+        presetThumbs = withContext(Dispatchers.Default) {
+            WallpaperPreset.entries.associateWith { preset ->
+                val thumbShaderCfg = ShaderWallpaperRegistry.specFor(preset)?.let { spec ->
+                    val activePalId = shaderConfigs[preset]?.paletteId ?: spec.palettes.first().id
+                    val base = spec.defaultConfig().copy(paletteId = activePalId)
+                    if (preset == WallpaperPreset.LIVE_ORBITAL_HORIZON) base.copy(p1 = 0.32f) else base
+                }
+                LiquidGlassWallpaperRenderer.renderBitmap(
+                    preset = preset,
+                    width = 200,
+                    height = 132,
+                    timeSeconds = 1.8f,
+                    blackHoleConfig = blackHoleConfig.copy(size = 1.15f, offsetY = 0f),
+                    shaderConfig = thumbShaderCfg,
+                ).asImageBitmap()
+            }
         }
     }
     val cardShape = RoundedCornerShape(14.dp)
@@ -794,6 +1383,7 @@ private fun WallpaperBackdropStrip(
     ) {
         WallpaperPreset.entries.forEach { preset ->
             val isSelected = selectedPreset == preset
+            val presetIsDark = preset.effectiveIsDark(shaderConfigs[preset])
             val borderColor = if (isSelected) {
                 MaterialTheme.colorScheme.primary
             } else {
@@ -804,6 +1394,7 @@ private fun WallpaperBackdropStrip(
                     .width(106.dp)
                     .height(62.dp)
                     .clip(cardShape)
+                    .background(if (presetIsDark) Color(0xFF0A1128) else Color(0xFF458CE0))
                     .border(if (isSelected) 2.dp else 1.dp, borderColor, cardShape)
                     .clickable { onSelectPreset(preset) },
             ) {
@@ -816,7 +1407,6 @@ private fun WallpaperBackdropStrip(
                     )
                 }
 
-                // Bottom contrast scrim for title legibility
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -829,7 +1419,6 @@ private fun WallpaperBackdropStrip(
                         ),
                 )
 
-                // Top badges: Live/Static pill + Light/Dark icon
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -870,15 +1459,14 @@ private fun WallpaperBackdropStrip(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = if (preset.isDark) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
-                            contentDescription = if (preset.isDark) "Dark theme" else "Light theme",
-                            tint = if (preset.isDark) Color(0xFFC8D8FF) else Color(0xFFFFE59E),
+                            imageVector = if (presetIsDark) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                            contentDescription = if (presetIsDark) "Dark theme" else "Light theme",
+                            tint = if (presetIsDark) Color(0xFFC8D8FF) else Color(0xFFFFE59E),
                             modifier = Modifier.size(10.dp),
                         )
                     }
                 }
 
-                // Title + selection checkmark
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -991,141 +1579,90 @@ private fun WallpaperBackdropStrip(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AddWallpaperWidgetDialog(
-    existingTypes: Set<DailyWidgetType>,
+private fun AddWallpaperWidgetSheet(
+    countsByType: Map<DailyWidgetType, Int>,
     onDismiss: () -> Unit,
     onSelect: (DailyWidgetType) -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Add widget to wallpaper") },
-        text = {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(340.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(DailyWidgetType.entries, key = { it.id }) { type ->
-                    val alreadyAdded = type in existingTypes
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.extendedColors.inputField)
-                            .clickable { onSelect(type) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = type.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = "· ${type.style.label}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (type.style == DailyWidgetStyle.LIQUID_GLASS) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.extendedColors.textMuted
-                                    },
-                                )
-                            }
-                            Text(
-                                text = type.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.extendedColors.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Icon(
-                            imageVector = if (alreadyAdded) Icons.Rounded.Add else Icons.Rounded.Add,
-                            contentDescription = "Add ${type.title}",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        },
-    )
-}
-
-@Composable
-private fun WallpaperSizeSlider(
-    label: String,
-    value: Float,
-    valueLabel: String,
-    onValueChange: (Float) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val shape = RoundedCornerShape(16.dp)
-    BoxWithConstraints(
-        modifier = modifier
-            .height(44.dp)
-            .clip(shape)
-            .background(Color(0xFF0D1014).copy(alpha = 0.74f))
-            .border(1.dp, Color.White.copy(alpha = 0.16f), shape)
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    onValueChange((offset.x / size.width.toFloat()).coerceIn(0f, 1f))
-                }
-            }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures { change, _ ->
-                    change.consume()
-                    onValueChange((change.position.x / size.width.toFloat()).coerceIn(0f, 1f))
-                }
-            },
-    ) {
-        val clamped = value.coerceIn(0f, 1f)
-        Box(
+    AppBottomSheet(onDismissRequest = onDismiss) {
+        Column(
             modifier = Modifier
-                .fillMaxHeight()
-                .fillMaxWidth(clamped.coerceAtLeast(0.001f))
-                .background(
-                    Brush.horizontalGradient(
-                        0.0f to Color.White.copy(alpha = 0.14f),
-                        1.0f to Color.White.copy(alpha = 0.30f),
-                    ),
-                ),
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .fillMaxWidth()
+                .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = label,
-                style = TextStyle(
-                    color = Color.White.copy(alpha = 0.94f),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                ),
+                text = "Add widget to wallpaper",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
             )
-            Text(
-                text = valueLabel,
-                style = TextStyle(
-                    color = Color.White.copy(alpha = 0.75f),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    fontFeatureSettings = "tnum",
-                ),
-            )
+            Spacer(Modifier.height(Spacing.xs))
+            DailyWidgetType.entries.forEach { type ->
+                val placedCount = countsByType[type] ?: 0
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.extendedColors.card)
+                        .clickable { onSelect(type) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = type.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "· ${type.style.label}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (type.style == DailyWidgetStyle.LIQUID_GLASS) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.extendedColors.textMuted
+                                },
+                            )
+                        }
+                        Text(
+                            text = type.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.extendedColors.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    if (placedCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(MaterialTheme.extendedColors.accents.green.copy(alpha = 0.16f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                text = "$placedCount added",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.extendedColors.accents.green,
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Add ${type.title}",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(Spacing.md))
         }
     }
 }

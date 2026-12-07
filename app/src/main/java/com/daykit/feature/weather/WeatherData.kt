@@ -5,9 +5,13 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
@@ -22,6 +26,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.daykit.feature.widget.SolarArcWidgetProvider
 import com.daykit.feature.widget.WeatherGlassWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -36,6 +41,18 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
+
+enum class WeatherVisualKind {
+    CLEAR,
+    PARTLY_CLOUDY,
+    CLOUDY,
+    FOG,
+    DRIZZLE,
+    RAIN,
+    HEAVY_RAIN,
+    SNOW,
+    THUNDERSTORM,
+}
 
 data class WeatherSnapshot(
     val city: String = "Cupertino",
@@ -54,11 +71,16 @@ data class WeatherSnapshot(
     /** Today's sunrise/sunset for the selected city (epoch millis, 0 = unknown). */
     val sunriseMillis: Long = 0L,
     val sunsetMillis: Long = 0L,
+    /** Selected city's UTC offset in seconds from Open-Meteo (null = device timezone). */
+    val utcOffsetSeconds: Int? = null,
 ) {
+    val visualKind: WeatherVisualKind
+        get() = WeatherApiClient.visualKindFor(wmoCode, intensity)
+
     /**
      * True when it's currently night at the selected city. Uses the synced sunrise/sunset
      * time-of-day (valid for following days too since it shifts only minutes per day);
-     * falls back to the device clock (before 6 AM / after 6 PM) when not yet synced.
+     * falls back to the city/device clock (before 6 AM / after 6 PM) when not yet synced.
      */
     fun isNight(nowMillis: Long = System.currentTimeMillis()): Boolean {
         if (sunriseMillis > 0L && sunsetMillis > 0L) {
@@ -69,7 +91,13 @@ data class WeatherSnapshot(
             val isDay = if (rise < set) now in rise until set else now >= rise || now < set
             return !isDay
         }
-        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val cal = java.util.Calendar.getInstance().apply {
+            if (utcOffsetSeconds != null) {
+                timeZone = java.util.SimpleTimeZone(utcOffsetSeconds * 1000, "CityTZ")
+            }
+            timeInMillis = nowMillis
+        }
+        val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
         return hour < 6 || hour >= 18
     }
     fun displayTemp(useFahrenheit: Boolean): Int =
@@ -117,8 +145,10 @@ object WeatherPrefs {
     private const val KEY_IS_LIVE = "is_live"
     private const val KEY_SUNRISE = "sunrise_millis"
     private const val KEY_SUNSET = "sunset_millis"
+    private const val KEY_UTC_OFFSET_SECONDS = "utc_offset_seconds"
     private const val KEY_USE_FAHRENHEIT = "use_fahrenheit"
     private const val KEY_ONLY_FIRST_PAGE = "wallpaper_only_first_page"
+    private const val KEY_WALLPAPER_DIM = "wallpaper_dim"
     private const val KEY_WALLPAPER_PHOTO_VERSION = "wallpaper_photo_version"
     private const val KEY_WALLPAPER_PRESET = "wallpaper_preset_id"
     private const val KEY_WALLPAPER_CUBE_X = "wallpaper_cube_x"
@@ -153,6 +183,11 @@ object WeatherPrefs {
             isLiveSynced = p.getBoolean(KEY_IS_LIVE, false),
             sunriseMillis = p.getLong(KEY_SUNRISE, 0L),
             sunsetMillis = p.getLong(KEY_SUNSET, 0L),
+            utcOffsetSeconds = if (p.contains(KEY_UTC_OFFSET_SECONDS)) {
+                p.getInt(KEY_UTC_OFFSET_SECONDS, Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE }
+            } else {
+                null
+            },
         )
     }
 
@@ -173,6 +208,13 @@ object WeatherPrefs {
             .putBoolean(KEY_IS_LIVE, snapshot.isLiveSynced)
             .putLong(KEY_SUNRISE, snapshot.sunriseMillis)
             .putLong(KEY_SUNSET, snapshot.sunsetMillis)
+            .apply {
+                if (snapshot.utcOffsetSeconds != null) {
+                    putInt(KEY_UTC_OFFSET_SECONDS, snapshot.utcOffsetSeconds)
+                } else {
+                    remove(KEY_UTC_OFFSET_SECONDS)
+                }
+            }
             .apply()
     }
 
@@ -201,6 +243,14 @@ object WeatherPrefs {
 
     fun setOnlyOnFirstPage(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_ONLY_FIRST_PAGE, value).apply()
+    }
+
+    /** Optional dim scrim over custom user wallpaper photos (0.0..0.55). */
+    fun wallpaperDim(context: Context): Float =
+        prefs(context).getFloat(KEY_WALLPAPER_DIM, 0f).coerceIn(0f, 0.55f)
+
+    fun setWallpaperDim(context: Context, dim: Float) {
+        prefs(context).edit().putFloat(KEY_WALLPAPER_DIM, dim.coerceIn(0f, 0.55f)).apply()
     }
 
     /** Normalized horizontal center of the weather cube on the live wallpaper (0.0..1.0). */
@@ -256,10 +306,57 @@ object WeatherPrefs {
 
     suspend fun importWallpaperPhoto(context: Context, uri: Uri): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            val target = wallpaperPhotoFile(context)
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
+            val resolver = context.contentResolver
+
+            // 1. Read EXIF orientation so portrait camera photos are never sideways
+            val orientation = resolver.openInputStream(uri)?.use { stream ->
+                runCatching {
+                    ExifInterface(stream).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL,
+                    )
+                }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+            } ?: ExifInterface.ORIENTATION_NORMAL
+
+            // 2. Measure dimensions and compute a safe sample size (target <= 1440x2560)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, bounds)
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext false
+
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= 1440 && bounds.outHeight / (sample * 2) >= 2560) {
+                sample *= 2
+            }
+
+            // 3. Decode downsampled bitmap and apply EXIF rotation/flip
+            val decoded = resolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(
+                    stream,
+                    null,
+                    BitmapFactory.Options().apply { inSampleSize = sample },
+                )
             } ?: return@withContext false
+
+            val oriented = applyExifTransform(decoded, orientation)
+            if (oriented !== decoded) decoded.recycle()
+
+            // 4. Write compressed JPEG atomically to avoid partial reads by WallpaperService
+            val target = wallpaperPhotoFile(context)
+            val tmp = File(target.parentFile, "${target.name}.tmp")
+            try {
+                tmp.outputStream().use { out ->
+                    oriented.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                }
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+            } finally {
+                oriented.recycle()
+            }
+
             prefs(context).edit()
                 .remove(KEY_WALLPAPER_PRESET)
                 .putLong(KEY_WALLPAPER_PHOTO_VERSION, System.currentTimeMillis())
@@ -268,11 +365,39 @@ object WeatherPrefs {
         }.getOrDefault(false)
     }
 
+    private fun applyExifTransform(src: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+            else -> return src
+        }
+        return runCatching {
+            Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+        }.getOrDefault(src)
+    }
+
     fun clearWallpaperPhoto(context: Context) {
         runCatching { wallpaperPhotoFile(context).delete() }
         prefs(context).edit()
             .putLong(KEY_WALLPAPER_PHOTO_VERSION, System.currentTimeMillis())
             .apply()
+    }
+
+    fun clearAll(context: Context) {
+        runCatching { wallpaperPhotoFile(context).delete() }
+        prefs(context).edit().clear().apply()
     }
 }
 
@@ -340,6 +465,11 @@ object WeatherApiClient {
             val lowC = daily?.optJSONArray("temperature_2m_min")?.optDouble(0, tempC.toDouble())?.toFloat() ?: tempC
             val sunriseMillis = (daily?.optJSONArray("sunrise")?.optLong(0, 0L) ?: 0L) * 1000L
             val sunsetMillis = (daily?.optJSONArray("sunset")?.optLong(0, 0L) ?: 0L) * 1000L
+            val utcOffsetSeconds = if (root.has("utc_offset_seconds")) {
+                root.optInt("utc_offset_seconds")
+            } else {
+                null
+            }
 
             val (conditionLabel, intensity) = mapWmoToVisuals(wmoCode, precipMm)
             val windStrength = (windKmh / 48f).coerceIn(0.08f, 1.0f)
@@ -360,11 +490,35 @@ object WeatherApiClient {
                 isLiveSynced = true,
                 sunriseMillis = sunriseMillis,
                 sunsetMillis = sunsetMillis,
+                utcOffsetSeconds = utcOffsetSeconds,
             )
         }.onFailure { Log.w(TAG, "Live weather fetch failed", it) }.getOrNull()
     }
 
-    private fun mapWmoToVisuals(wmoCode: Int, precipMm: Float): Pair<String, Float> {
+    fun visualKindFor(wmoCode: Int, intensity: Float): WeatherVisualKind = when (wmoCode) {
+        0, 1 -> if (intensity >= 0.22f) intensityToVisualKind(intensity) else WeatherVisualKind.CLEAR
+        2 -> if (intensity >= 0.22f) intensityToVisualKind(intensity) else WeatherVisualKind.PARTLY_CLOUDY
+        3 -> if (intensity >= 0.25f) intensityToVisualKind(intensity) else WeatherVisualKind.CLOUDY
+        45, 48 -> WeatherVisualKind.FOG
+        51, 53, 55, 56, 57 -> WeatherVisualKind.DRIZZLE
+        61, 63, 66, 80, 81 -> WeatherVisualKind.RAIN
+        65, 67, 82 -> WeatherVisualKind.HEAVY_RAIN
+        71, 73, 75, 77, 85, 86 -> WeatherVisualKind.SNOW
+        95, 96, 99 -> WeatherVisualKind.THUNDERSTORM
+        else -> intensityToVisualKind(intensity)
+    }
+
+    fun intensityToVisualKind(intensity: Float): WeatherVisualKind = when {
+        intensity < 0.08f -> WeatherVisualKind.CLEAR
+        intensity < 0.16f -> WeatherVisualKind.PARTLY_CLOUDY
+        intensity < 0.24f -> WeatherVisualKind.CLOUDY
+        intensity < 0.50f -> WeatherVisualKind.DRIZZLE
+        intensity < 0.78f -> WeatherVisualKind.RAIN
+        intensity < 0.94f -> WeatherVisualKind.HEAVY_RAIN
+        else -> WeatherVisualKind.THUNDERSTORM
+    }
+
+    internal fun mapWmoToVisuals(wmoCode: Int, precipMm: Float): Pair<String, Float> {
         return when (wmoCode) {
             0 -> "Clear" to 0.0f
             1 -> "Mostly Clear" to 0.05f
@@ -516,6 +670,7 @@ class WeatherSyncWorker(
 
         WeatherPrefs.saveSnapshot(applicationContext, live)
         WeatherGlassWidgetProvider.refreshAll(applicationContext)
+        SolarArcWidgetProvider.refreshAll(applicationContext)
         return Result.success()
     }
 

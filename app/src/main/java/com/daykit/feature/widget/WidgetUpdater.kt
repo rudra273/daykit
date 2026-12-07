@@ -16,12 +16,18 @@ internal fun updateHabitWidgets(context: Context) {
     if (ids.isNotEmpty()) {
         HabitCheckInWidgetProvider.updateWidgets(context, appWidgetManager, ids)
     }
+    updateAgendaWidgets(context)
 }
 
 internal fun updateReminderWidgets(context: Context) {
     val manager = AppWidgetManager.getInstance(context)
     val ids = manager.getAppWidgetIds(ComponentName(context, ReminderWidgetProvider::class.java))
     ReminderWidgetProvider.updateWidgets(context, manager, ids)
+    updateAgendaWidgets(context)
+}
+
+internal fun updateAgendaWidgets(context: Context) {
+    AgendaBentoWidgetProvider.refreshAll(context)
 }
 
 internal fun updateEventLightWidgets(context: Context) {

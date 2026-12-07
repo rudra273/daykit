@@ -11,7 +11,7 @@
         android:layout_height="match_parent"
         android:background="@android:color/transparent"
         android:contentDescription="@string/widget_steps_chart_title"
-        android:scaleType="fitXY" />
+        android:scaleType="fitCenter" />
 
     <!-- Transparent interactive hit zones aligned over the canvas -->
     <LinearLayout

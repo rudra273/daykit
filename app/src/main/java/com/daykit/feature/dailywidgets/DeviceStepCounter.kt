@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * and saves completed sessions (steps, distance, date, start & end time) for bar-chart inspection.
  */
 object DeviceStepCounter {
-    private const val PREFS_NAME = "daykit_step_sessions_v1"
+    const val PREFS_NAME = "daykit_step_sessions_v1"
     private const val KEY_ACTIVE_RUNNING = "active_running"
     private const val KEY_ACTIVE_ID = "active_id"
     private const val KEY_ACTIVE_START_MS = "active_start_ms"
@@ -109,18 +109,21 @@ object DeviceStepCounter {
             val finalSteps = prefs.getInt(KEY_ACTIVE_STEPS, 0).coerceAtLeast(0)
             val endMs = nowMillis.coerceAtLeast(startMs + 1000L)
 
-            val completed = StepRunSession(
-                id = id,
-                startMillis = startMs,
-                endMillis = endMs,
-                steps = finalSteps,
-                isActive = false,
-            )
-
-            val history = loadHistory(appCtx).toMutableList()
-            history.add(completed)
-            val trimmed = history.takeLast(MAX_STORED_SESSIONS)
-            saveHistory(appCtx, trimmed)
+            val completed = if (finalSteps > 0) {
+                StepRunSession(
+                    id = id,
+                    startMillis = startMs,
+                    endMillis = endMs,
+                    steps = finalSteps,
+                    isActive = false,
+                ).also { session ->
+                    val history = loadHistory(appCtx).toMutableList()
+                    history.add(session)
+                    saveHistory(appCtx, history.takeLast(MAX_STORED_SESSIONS))
+                }
+            } else {
+                null
+            }
 
             prefs.edit()
                 .putBoolean(KEY_ACTIVE_RUNNING, false)
@@ -130,6 +133,41 @@ object DeviceStepCounter {
             onStopped(completed)
         }
     }
+
+    fun clearAll(context: Context) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .apply()
+    }
+
+    /** Pure delta step math (handles first reading and mid-session device reboot). */
+    internal fun computeNextSteps(
+        rawTotal: Int,
+        startRaw: Int,
+        lastRaw: Int,
+        carried: Int,
+        prevSteps: Int,
+    ): StepDeltaResult = when {
+        startRaw < 0 -> StepDeltaResult(startRaw = rawTotal, carried = carried, steps = 0)
+        lastRaw >= 0 && rawTotal < lastRaw -> StepDeltaResult(
+            startRaw = 0,
+            carried = prevSteps,
+            steps = (prevSteps + rawTotal).coerceAtLeast(0),
+        )
+        else -> StepDeltaResult(
+            startRaw = startRaw,
+            carried = carried,
+            steps = (carried + (rawTotal - startRaw)).coerceAtLeast(0),
+        )
+    }
+
+    internal data class StepDeltaResult(
+        val startRaw: Int,
+        val carried: Int,
+        val steps: Int,
+    )
 
     fun syncActiveSessionOneShot(
         context: Context,
@@ -225,35 +263,21 @@ object DeviceStepCounter {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(KEY_ACTIVE_RUNNING, false)) return 0
 
-        var startRaw = prefs.getInt(KEY_ACTIVE_START_RAW, -1)
+        val startRaw = prefs.getInt(KEY_ACTIVE_START_RAW, -1)
         val lastRaw = prefs.getInt(KEY_ACTIVE_LAST_RAW, -1)
-        var carried = prefs.getInt(KEY_ACTIVE_CARRIED, 0)
+        val carried = prefs.getInt(KEY_ACTIVE_CARRIED, 0)
         val prevSteps = prefs.getInt(KEY_ACTIVE_STEPS, 0).coerceAtLeast(0)
 
-        val steps = when {
-            startRaw < 0 -> {
-                startRaw = rawTotal
-                0
-            }
-            lastRaw >= 0 && rawTotal < lastRaw -> {
-                // Device rebooted mid-session
-                carried = prevSteps
-                startRaw = 0
-                (carried + rawTotal).coerceAtLeast(0)
-            }
-            else -> {
-                (carried + (rawTotal - startRaw)).coerceAtLeast(0)
-            }
-        }
+        val next = computeNextSteps(rawTotal, startRaw, lastRaw, carried, prevSteps)
 
         prefs.edit()
-            .putInt(KEY_ACTIVE_START_RAW, startRaw)
+            .putInt(KEY_ACTIVE_START_RAW, next.startRaw)
             .putInt(KEY_ACTIVE_LAST_RAW, rawTotal)
-            .putInt(KEY_ACTIVE_CARRIED, carried)
-            .putInt(KEY_ACTIVE_STEPS, steps)
+            .putInt(KEY_ACTIVE_CARRIED, next.carried)
+            .putInt(KEY_ACTIVE_STEPS, next.steps)
             .apply()
 
-        return steps
+        return next.steps
     }
 
     private fun readRawOneShot(

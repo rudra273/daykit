@@ -118,6 +118,9 @@ class AppContainer(context: Context) {
         runCatching { focusScheduleCache.clear() }
         runCatching { focusAppLimitCache.clear() }
         runCatching { settingFlagCache.clear() }
+        runCatching { com.daykit.feature.weather.WeatherPrefs.clearAll(appContext) }
+        runCatching { com.daykit.feature.dailywidgets.DeviceStepCounter.clearAll(appContext) }
+        runCatching { com.daykit.feature.dailywidgets.DailyWidgetDataProvider.clearCache() }
         runCatching { File(appContext.filesDir, "vault").deleteRecursively() }
     }
 
