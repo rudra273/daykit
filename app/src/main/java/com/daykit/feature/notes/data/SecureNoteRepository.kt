@@ -1,6 +1,7 @@
 package com.daykit.feature.notes.data
 
 import com.daykit.core.backup.BackupLimits
+import com.daykit.core.backup.BackupSizeException
 import com.daykit.core.data.RecentlyDeleted
 import com.daykit.core.security.CipherPayload
 import com.daykit.core.security.SensitiveDataLockedException
@@ -181,31 +182,37 @@ class SecureNoteRepository(
     }
 
     /**
-     * Exports images attached to live notes, bounded by [BackupLimits.MAX_VAULT_BYTES]
-     * so total backup size stays within the in-memory envelope budget.
+     * Exports all attachments for the selected notes or fails the backup.
      */
     suspend fun exportImagesForBackup(noteIds: Set<String>): List<SecureNoteImageBackupRecord> {
         var remaining = BackupLimits.MAX_VAULT_BYTES.toLong()
-        return buildList {
-            noteIds.forEach { noteId ->
-                dao.getImagesForNote(noteId).forEach { entity ->
-                    val image = entity.toImageOrThrowIfLocked() ?: return@forEach
-                    if (image.bytes.size.toLong() <= remaining) {
-                        remaining -= image.bytes.size.toLong()
-                        add(
-                            SecureNoteImageBackupRecord(
-                                imageId = image.imageId,
-                                noteId = image.noteId,
-                                bytes = image.bytes,
-                                position = image.position,
-                                createdAtMillis = image.createdAtMillis,
-                            ),
-                        )
-                    } else {
-                        image.bytes.fill(0)
+        val images = mutableListOf<SecureNoteImageBackupRecord>()
+        try {
+            for (noteId in noteIds) {
+                for (entity in dao.getImagesForNote(noteId)) {
+                    val image = checkNotNull(entity.toImageOrThrowIfLocked()) {
+                        "A Secure Note image could not be read. The backup was not created."
                     }
+                    if (image.bytes.size.toLong() > remaining) {
+                        image.bytes.fill(0)
+                        throw BackupSizeException(
+                            "Secure Note images exceed the 4 MiB backup limit. No backup was created.",
+                        )
+                    }
+                    remaining -= image.bytes.size.toLong()
+                    images += SecureNoteImageBackupRecord(
+                        imageId = image.imageId,
+                        noteId = image.noteId,
+                        bytes = image.bytes,
+                        position = image.position,
+                        createdAtMillis = image.createdAtMillis,
+                    )
                 }
             }
+            return images
+        } catch (error: Throwable) {
+            images.forEach { it.bytes.fill(0) }
+            throw error
         }
     }
 

@@ -21,6 +21,7 @@ import com.daykit.feature.dailywidgets.DailyWidgetDataProvider
 import com.daykit.feature.dailywidgets.DailyWidgetRenderer
 import com.daykit.feature.dailywidgets.DailyWidgetType
 import com.daykit.feature.dailywidgets.DeviceStepCounter
+import com.daykit.feature.weather.WeatherSyncWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -285,6 +286,16 @@ class SolarArcWidgetProvider : BaseDailyCanvasWidgetProvider(
     bitmapHeight = 520,
     supportsDynamicAspect = true,
 ) {
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        WeatherSyncWorker.reconcileSchedule(context)
+    }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        WeatherSyncWorker.reconcileSchedule(context)
+    }
+
     companion object {
         fun refreshAll(context: Context) {
             val appCtx = context.applicationContext

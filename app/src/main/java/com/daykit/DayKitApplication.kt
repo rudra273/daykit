@@ -11,6 +11,7 @@ import android.util.Log
 import com.daykit.core.data.AppPreferences
 import com.daykit.core.data.SecureSettingRepository
 import com.daykit.core.session.AppLockSessionManager
+import com.daykit.feature.weather.WeatherSyncWorker
 import androidx.core.content.ContextCompat
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +42,7 @@ class DayKitApplication : Application() {
         registerScreenOffLock()
         com.daykit.feature.eventlight.service.FrontCameraMonitor.register(this)
         warmUp()
+        WeatherSyncWorker.reconcileSchedule(this)
         applicationScope.launch {
             runCatching {
                 container.reminderRepository.observeReminders().collect {

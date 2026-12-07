@@ -157,13 +157,19 @@ draw a fake keypad over it (normal permission, granted at install, no declaratio
 
 **Data collected / shared with third parties:** None for advertising, analytics,
 or profiling. No advertising ID. No data sold.
-- **Approximate location (ephemeral, optional, user-initiated):** If the user
-  enables the Glass Weather widget / live wallpaper and taps "Use current location"
-  (or picks a city), rounded city-level coordinates (~1 km) are sent over HTTPS
-  to **Open-Meteo** (`api.open-meteo.com`) to fetch local forecasts and to Android
-  Geocoder to resolve the city name. Not stored on any DayKit server and not
-  linked to user identity. Declare under Play Data Safety: *Location → Approximate
-  location* — Collected: Yes (optional, ephemeral, App functionality only), Shared: No.
+- **Approximate location (optional):** "Use current location" sends rounded
+  coordinates (~1 km) to Android Geocoder to resolve the city name and over HTTPS
+  to **Open-Meteo** for forecasts. A manually selected city can also supply forecast
+  coordinates. When a weather widget or weather-enabled wallpaper is active,
+  DayKit can refresh the forecast in the background using saved coordinates.
+  Open-Meteo is an independent data controller and says its free API logs can
+  contain coordinates and are deleted after 90 days.
+  [Open-Meteo privacy terms](https://open-meteo.com/en/terms#privacy)
+- In Play Data Safety under *Location → Approximate location*, select
+  **Collected: Yes**, **Shared: Yes**, **Processed ephemerally: No**,
+  **Required: No**, and **Purpose: App functionality**. The forecast provider
+  receives coordinates during automatic refreshes as well as manual requests.
+  [Google Play Data Safety guidance](https://support.google.com/googleplay/android-developer/answer/10787469)
 - **Google Account email (local / optional):** Stored locally in encrypted
   settings only if the user connects Google Drive backup.
 
@@ -199,7 +205,7 @@ public weather API for optional weather widgets.
 - [ ] `./gradlew :app:bundleRelease` (AAB) or `assembleRelease` produces a signed artifact.
 - [ ] Privacy policy URL live: https://rosmox.com/products/daykit/privacy-policy
       (website copy updated to match `PrivacyPolicyScreen.kt`, including `DayKit Short Video Blocker` Accessibility disclosure, `ACTIVITY_RECOGNITION`, Dayflow, and Open-Meteo).
-- [ ] Data safety form completed per section 2 (including optional ephemeral Approximate location for Open-Meteo).
+- [ ] Data safety form completed per section 2, including non-ephemeral processing of optional approximate location by Open-Meteo.
 - [ ] Permission declarations submitted per section 1 (expect manual review for
       AccessibilityService + special-use FGS + full-screen intent + usage access; attach Short Video Blocker demo video).
 - [ ] Android OAuth client for the **Play app signing** SHA-1 added in Google Cloud,

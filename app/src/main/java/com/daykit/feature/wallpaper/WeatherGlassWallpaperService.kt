@@ -77,6 +77,7 @@ class WeatherGlassWallpaperService : WallpaperService() {
         private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
         private var visible = false
+        private var usesWeatherSync = false
         private var surfaceReady = false
         private var destroyed = false
         private var surfaceW = 1080
@@ -217,7 +218,6 @@ class WeatherGlassWallpaperService : WallpaperService() {
             WeatherPrefs.prefs(applicationContext).registerOnSharedPreferenceChangeListener(weatherPrefListener)
             applicationContext.getSharedPreferences(DeviceStepCounter.PREFS_NAME, Context.MODE_PRIVATE)
                 .registerOnSharedPreferenceChangeListener(stepsPrefListener)
-            syncWeatherWorkerPolicy()
             engineScope.launch {
                 WeatherCloudPuffCache.warmUp()
                 if (visible && !destroyed) {
@@ -228,6 +228,7 @@ class WeatherGlassWallpaperService : WallpaperService() {
 
         override fun onDestroy() {
             destroyed = true
+            updateWeatherSyncUse(false)
             visible = false
             surfaceReady = false
             stopFrameLoops()
@@ -360,12 +361,10 @@ class WeatherGlassWallpaperService : WallpaperService() {
             return widgetSlots.any { it.type == DailyWidgetType.GLASS_WEATHER }
         }
 
-        private fun syncWeatherWorkerPolicy() {
-            val needsWeather = activePreset == WallpaperPreset.LIVE_ORBITAL_HORIZON ||
-                widgetSlots.any { it.type == DailyWidgetType.GLASS_WEATHER || it.type == DailyWidgetType.SOLAR_ARC }
-            if (needsWeather) {
-                WeatherSyncWorker.schedulePeriodicSync(applicationContext)
-            }
+        private fun updateWeatherSyncUse(inUse: Boolean) {
+            if (usesWeatherSync == inUse) return
+            usesWeatherSync = inUse
+            WeatherSyncWorker.updateWallpaperUse(applicationContext, inUse)
         }
 
         private fun stopFrameLoops() {
@@ -414,7 +413,10 @@ class WeatherGlassWallpaperService : WallpaperService() {
             shaderConfigs = ShaderWallpaperPrefs.loadAll(applicationContext)
             reloadWallpaperPhotoAsync(force = false)
             refreshWidgetDataIfNeeded(System.currentTimeMillis())
-            syncWeatherWorkerPolicy()
+            updateWeatherSyncUse(
+                !isPreview && (activePreset == WallpaperPreset.LIVE_ORBITAL_HORIZON ||
+                    widgetSlots.any { it.type == DailyWidgetType.GLASS_WEATHER || it.type == DailyWidgetType.SOLAR_ARC }),
+            )
             if (visible) {
                 startAppropriateLoop()
             }

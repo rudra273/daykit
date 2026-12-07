@@ -112,13 +112,13 @@
 
 1. **Update hosted Privacy Policy (`https://rosmox.com/products/daykit/privacy-policy`)** so it matches the updated in-app [PrivacyPolicyScreen.kt](file:///Users/rudra/projects/daykit/app/src/main/java/com/daykit/feature/settings/ui/PrivacyPolicyScreen.kt) word-for-word, specifically adding:
    - **`DayKit Short Video Blocker` (`BIND_ACCESSIBILITY_SERVICE`)** disclosure (strictly on-device detection of YouTube Shorts / Instagram Reels / Facebook Reels; never reads passwords, messages, or personal text; never sends accessibility data off-device).
-   - **Optional Open-Meteo & Android Geocoder weather requests** (ephemeral rounded approximate coordinates ~1.1 km or manually searched city name, only when Weather/Solar widgets or live wallpaper weather slots are enabled).
+   - **Optional Open-Meteo and Android Geocoder weather requests.** Manual syncs and city searches run on request. Background forecast refreshes run while a Weather/Solar widget or weather-enabled live wallpaper is active. Open-Meteo's free API logs can include rounded coordinates and are deleted after 90 days.
    - **Optional `ACTIVITY_RECOGNITION` (on-device hardware step counter)** and **`SET_WALLPAPER`** disclosures.
    - **Dayflow journals & health/cycle trackers** (encrypted locally in SQLCipher; opt-in for encrypted backups).
 2. **Play Console — Accessibility Service Declaration:**
    - Ensure the Accessibility form references **`DayKit Short Video Blocker`** and upload your updated walkthrough video showing the prominent in-app disclosure and enabling **`DayKit Short Video Blocker`** in Android Accessibility Settings.
 3. **Play Console — Data Safety Form:**
-   - Declare **Approximate Location** as *Collected: Optional, Ephemeral, Not linked to identity, Not shared with third parties for ads/tracking* (for optional weather forecast lookup via Open-Meteo), and verify Google Drive App Data backup & local-only health/finance statements align with [PLAY_CONSOLE_PERMISSIONS.md](file:///Users/rudra/projects/daykit/PLAY_CONSOLE_PERMISSIONS.md).
+   - Declare optional **Approximate Location** as collected and shared for app functionality, with **Processed ephemerally: No**. Verify Google Drive backup and local health and finance statements against [PLAY_CONSOLE_PERMISSIONS.md](../PLAY_CONSOLE_PERMISSIONS.md).
 4. **Play Console — Special Permissions Forms:**
    - Verify `SCHEDULE_EXACT_ALARM`, `USE_FULL_SCREEN_INTENT`, `FOREGROUND_SERVICE_SPECIAL_USE`, and `PACKAGE_USAGE_STATS` declarations match [PLAY_CONSOLE_PERMISSIONS.md](file:///Users/rudra/projects/daykit/PLAY_CONSOLE_PERMISSIONS.md).
 5. **Release AAB Build:**

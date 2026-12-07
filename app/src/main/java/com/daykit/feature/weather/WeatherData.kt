@@ -2,6 +2,9 @@ package com.daykit.feature.weather
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.WallpaperManager
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
@@ -27,6 +30,10 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.daykit.core.backup.BackupLimits
+import com.daykit.feature.dailywidgets.DailyWidgetType
+import com.daykit.feature.dailywidgets.WallpaperLayoutPrefs
+import com.daykit.feature.wallpaper.WallpaperPreset
+import com.daykit.feature.wallpaper.WeatherGlassWallpaperService
 import com.daykit.feature.widget.SolarArcWidgetProvider
 import com.daykit.feature.widget.WeatherGlassWidgetProvider
 import kotlinx.coroutines.Dispatchers
@@ -703,6 +710,8 @@ class WeatherSyncWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        if (!canSync(applicationContext)) return Result.success()
+
         val current = WeatherPrefs.loadSnapshot(applicationContext)
         val live = WeatherApiClient.fetchLiveWeather(
             city = current.city,
@@ -719,8 +728,18 @@ class WeatherSyncWorker(
     companion object {
         private const val PERIODIC_WORK_NAME = "daykit_weather_periodic_sync"
         private const val IMMEDIATE_WORK_NAME = "daykit_weather_immediate_sync"
+        private var weatherWallpaperEngines = 0
 
-        fun schedulePeriodicSync(context: Context) {
+        @Synchronized
+        fun updateWallpaperUse(context: Context, inUse: Boolean) {
+            weatherWallpaperEngines = (weatherWallpaperEngines + if (inUse) 1 else -1).coerceAtLeast(0)
+            reconcileSchedule(context)
+        }
+
+        @Synchronized
+        fun reconcileSchedule(context: Context) {
+            if (!canSync(context)) return
+
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
@@ -728,22 +747,53 @@ class WeatherSyncWorker(
                 .setConstraints(constraints)
                 .build()
             WorkManager.getInstance(context.applicationContext)
-                .enqueueUniquePeriodicWork(
-                    PERIODIC_WORK_NAME,
-                    ExistingPeriodicWorkPolicy.KEEP,
-                    request,
-                )
+                .enqueueUniquePeriodicWork(PERIODIC_WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
         }
 
-        fun cancelPeriodicSync(context: Context) {
-            runCatching {
-                val wm = WorkManager.getInstance(context.applicationContext)
-                wm.cancelUniqueWork(PERIODIC_WORK_NAME)
-                wm.cancelUniqueWork(IMMEDIATE_WORK_NAME)
-            }
+        @Synchronized
+        private fun canSync(context: Context): Boolean {
+            if (hasWeatherConsumer(context)) return true
+            val wm = WorkManager.getInstance(context.applicationContext)
+            wm.cancelUniqueWork(PERIODIC_WORK_NAME)
+            wm.cancelUniqueWork(IMMEDIATE_WORK_NAME)
+            return false
         }
 
+        private fun hasWeatherConsumer(context: Context): Boolean {
+            if (weatherWallpaperEngines > 0) return true
+            if (isOurWeatherLiveWallpaperActive(context)) return true
+            val widgets = AppWidgetManager.getInstance(context)
+            return widgets.getAppWidgetIds(ComponentName(context, WeatherGlassWidgetProvider::class.java)).isNotEmpty() ||
+                widgets.getAppWidgetIds(ComponentName(context, SolarArcWidgetProvider::class.java)).isNotEmpty()
+        }
+
+        /**
+         * Persisted fallback for live-wallpaper-only users so cold starts and WorkManager wakeups
+         * before [WeatherGlassWallpaperService.Engine.onCreate] do not cancel periodic weather sync.
+         */
+        private fun isOurWeatherLiveWallpaperActive(context: Context): Boolean {
+            val appCtx = context.applicationContext
+            val isOurWallpaper = runCatching {
+                val wm = WallpaperManager.getInstance(appCtx)
+                val target = ComponentName(appCtx, WeatherGlassWallpaperService::class.java)
+                val homeMatches = wm.wallpaperInfo?.component == target
+                val lockMatches = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    wm.getWallpaperInfo(WallpaperManager.FLAG_LOCK)?.component == target
+                } else {
+                    false
+                }
+                homeMatches || lockMatches
+            }.getOrDefault(false)
+            if (!isOurWallpaper) return false
+            val preset = WallpaperPreset.fromId(WeatherPrefs.wallpaperPresetId(appCtx))
+            if (preset == WallpaperPreset.LIVE_ORBITAL_HORIZON) return true
+            val slots = WallpaperLayoutPrefs.loadSlots(appCtx)
+            return slots.any { it.type == DailyWidgetType.GLASS_WEATHER || it.type == DailyWidgetType.SOLAR_ARC }
+        }
+
+        @Synchronized
         fun enqueueImmediateSync(context: Context) {
+            if (!hasWeatherConsumer(context)) return
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()

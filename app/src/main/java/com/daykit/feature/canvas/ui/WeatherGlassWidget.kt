@@ -100,7 +100,6 @@ import com.daykit.feature.weather.WeatherLocationHelper
 import com.daykit.feature.weather.WeatherPhysicsEngine
 import com.daykit.feature.weather.WeatherPrefs
 import com.daykit.feature.weather.WeatherSnapshot
-import com.daykit.feature.weather.WeatherSyncWorker
 import com.daykit.feature.weather.WeatherVisualKind
 import com.daykit.feature.widget.SolarArcWidgetProvider
 import com.daykit.feature.widget.WeatherGlassWidgetProvider
@@ -187,7 +186,6 @@ fun DailyWeatherWidgetShowcase(
         previewKindOverride = null
         isPreviewOverride = false
         WeatherPrefs.saveSnapshot(context, live)
-        WeatherSyncWorker.schedulePeriodicSync(context)
         WeatherGlassWidgetProvider.refreshAll(context)
         SolarArcWidgetProvider.refreshAll(context)
     }
@@ -240,19 +238,6 @@ fun DailyWeatherWidgetShowcase(
             detectLocationAndSync()
         } else {
             onShowMessage("Location permission denied. You can still search your city manually.")
-        }
-    }
-
-    // Auto-sync on first open if never synced yet (or stale > 30 min)
-    LaunchedEffect(Unit) {
-        WeatherSyncWorker.schedulePeriodicSync(context)
-        val stale = System.currentTimeMillis() - snapshot.updatedAtMillis > 30 * 60_000L
-        if (!snapshot.isLiveSynced || stale) {
-            if (WeatherLocationHelper.hasCoarseLocationPermission(context) && !snapshot.isLiveSynced) {
-                detectLocationAndSync()
-            } else {
-                syncCurrentCityWeather()
-            }
         }
     }
 

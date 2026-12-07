@@ -41,21 +41,15 @@ class WeatherGlassWidgetProvider : AppWidgetProvider() {
 
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
-        WeatherSyncWorker.schedulePeriodicSync(context)
-        WeatherSyncWorker.enqueueImmediateSync(context)
+        WeatherSyncWorker.reconcileSchedule(context)
     }
 
     override fun onDisabled(context: Context) {
         super.onDisabled(context)
-        val mgr = AppWidgetManager.getInstance(context)
-        val solarIds = mgr.getAppWidgetIds(ComponentName(context, SolarArcWidgetProvider::class.java))
-        if (solarIds.isEmpty()) {
-            WeatherSyncWorker.cancelPeriodicSync(context)
-        }
+        WeatherSyncWorker.reconcileSchedule(context)
     }
 
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        WeatherSyncWorker.schedulePeriodicSync(context)
         val appCtx = context.applicationContext
         val pending = goAsync()
         CoroutineScope(Dispatchers.Default).launch {
