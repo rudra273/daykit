@@ -139,7 +139,7 @@ data class ShaderWallpaperSpec(
 }
 
 /**
- * Registry of all 10 procedural GPU AGSL live wallpaper specifications.
+ * Registry of all 7 procedural GPU AGSL live wallpaper specifications.
  */
 object ShaderWallpaperRegistry {
 
@@ -176,61 +176,66 @@ object ShaderWallpaperRegistry {
     }
 
     val allSpecs: Map<WallpaperPreset, ShaderWallpaperSpec> = linkedMapOf(
-        // 1. Totality — Solar Eclipse & Living Corona
-        WallpaperPreset.LIVE_SOLAR_ECLIPSE to ShaderWallpaperSpec(
-            preset = WallpaperPreset.LIVE_SOLAR_ECLIPSE,
+        // 1. Nebula Forge — Cinematic 3D Volumetric Deep-Space Nebula (JWST / Cosmic Cliffs)
+        WallpaperPreset.LIVE_NEBULA_FORGE to ShaderWallpaperSpec(
+            preset = WallpaperPreset.LIVE_NEBULA_FORGE,
             palettes = listOf(
                 ShaderPalette(
-                    id = "solar_gold",
-                    label = "Solar Gold",
-                    swatchColor = 0xFFFFB240.toInt(),
-                    colorA = floatArrayOf(1.00f, 0.97f, 0.88f),
-                    colorB = floatArrayOf(1.00f, 0.60f, 0.16f),
-                    colorC = floatArrayOf(0.56f, 0.12f, 0.02f),
+                    id = "carina",
+                    label = "Carina Cliffs",
+                    swatchColor = 0xFFFF962E.toInt(),
+                    colorA = floatArrayOf(1.00f, 0.96f, 0.88f),
+                    colorB = floatArrayOf(1.00f, 0.54f, 0.14f),
+                    colorC = floatArrayOf(0.10f, 0.58f, 0.92f),
+                    bgColor = floatArrayOf(0.004f, 0.007f, 0.015f),
                 ),
                 ShaderPalette(
-                    id = "blue_giant",
-                    label = "Blue Giant",
-                    swatchColor = 0xFF42C4FF.toInt(),
-                    colorA = floatArrayOf(0.94f, 0.98f, 1.00f),
-                    colorB = floatArrayOf(0.22f, 0.74f, 1.00f),
-                    colorC = floatArrayOf(0.04f, 0.16f, 0.58f),
+                    id = "orion",
+                    label = "Orion Heart",
+                    swatchColor = 0xFFBC42FF.toInt(),
+                    colorA = floatArrayOf(1.00f, 0.94f, 1.00f),
+                    colorB = floatArrayOf(0.78f, 0.24f, 0.98f),
+                    colorC = floatArrayOf(0.12f, 0.68f, 1.00f),
+                    bgColor = floatArrayOf(0.007f, 0.004f, 0.016f),
                 ),
                 ShaderPalette(
-                    id = "blood_eclipse",
-                    label = "Blood Moon",
-                    swatchColor = 0xFFFF3D2E.toInt(),
-                    colorA = floatArrayOf(1.00f, 0.88f, 0.84f),
-                    colorB = floatArrayOf(0.98f, 0.22f, 0.14f),
-                    colorC = floatArrayOf(0.42f, 0.03f, 0.05f),
+                    id = "pillars",
+                    label = "Creation",
+                    swatchColor = 0xFF28C8A4.toInt(),
+                    colorA = floatArrayOf(1.00f, 0.95f, 0.84f),
+                    colorB = floatArrayOf(0.96f, 0.50f, 0.16f),
+                    colorC = floatArrayOf(0.08f, 0.72f, 0.62f),
+                    bgColor = floatArrayOf(0.004f, 0.010f, 0.012f),
                 ),
                 ShaderPalette(
-                    id = "emerald_corona",
-                    label = "Emerald",
-                    swatchColor = 0xFF28E29E.toInt(),
-                    colorA = floatArrayOf(0.92f, 1.00f, 0.96f),
-                    colorB = floatArrayOf(0.16f, 0.88f, 0.60f),
-                    colorC = floatArrayOf(0.02f, 0.28f, 0.24f),
+                    id = "veil",
+                    label = "Veil Shock",
+                    swatchColor = 0xFF34C4FF.toInt(),
+                    colorA = floatArrayOf(0.95f, 0.98f, 1.00f),
+                    colorB = floatArrayOf(0.14f, 0.78f, 1.00f),
+                    colorC = floatArrayOf(0.98f, 0.20f, 0.34f),
+                    bgColor = floatArrayOf(0.005f, 0.007f, 0.014f),
                 ),
                 ShaderPalette(
-                    id = "frost_white",
-                    label = "Diamond",
-                    swatchColor = 0xFFD2E4FF.toInt(),
-                    colorA = floatArrayOf(1.00f, 1.00f, 1.00f),
-                    colorB = floatArrayOf(0.72f, 0.84f, 1.00f),
-                    colorC = floatArrayOf(0.18f, 0.26f, 0.45f),
+                    id = "rosette",
+                    label = "Rosette",
+                    swatchColor = 0xFFFF3868.toInt(),
+                    colorA = floatArrayOf(1.00f, 0.92f, 0.88f),
+                    colorB = floatArrayOf(0.98f, 0.22f, 0.44f),
+                    colorC = floatArrayOf(0.18f, 0.36f, 0.96f),
+                    bgColor = floatArrayOf(0.008f, 0.004f, 0.014f),
                 ),
             ),
             params = listOf(
-                ShaderParamSpec("Size", "Eclipse Size", 0.50f) { scalePct(it) },
-                ShaderParamSpec("Phase", "Totality Phase", 0.78f) { pct(it) },
-                ShaderParamSpec("Corona", "Corona Streamers", 0.58f) { pct(it) },
-                ShaderParamSpec("Speed", "Plasma Speed", 0.45f) { speedMult(it) },
-                ShaderParamSpec("Stars", "Twilight Starfield", 0.42f) { pct(it) },
-                ShaderParamSpec("Position", "Vertical Position", 0.50f) { offsetLabel(it) },
+                ShaderParamSpec("Density", "Dust & Gas Contrast", 0.58f) { pct(it) },
+                ShaderParamSpec("Drift", "3D Camera Drift", 0.42f) { speedMult(it) },
+                ShaderParamSpec("Stars", "JWST Starfield", 0.68f) { pct(it) },
+                ShaderParamSpec("Scale", "Canyon Focal Zoom", 0.50f) { scalePct(it) },
+                ShaderParamSpec("Glow", "Ionization Brilliance", 0.64f) { pct(it) },
+                ShaderParamSpec("Position", "Vertical Framing", 0.50f) { offsetLabel(it) },
             ),
-            agslSource = CosmicShaderWallpapers.SOLAR_ECLIPSE_AGSL,
-            drawFallback = CosmicShaderWallpapers::drawSolarEclipseFallback,
+            agslSource = CosmicShaderWallpapers.NEBULA_FORGE_AGSL,
+            drawFallback = CosmicShaderWallpapers::drawNebulaForgeFallback,
         ),
 
         // 2. Orbital Horizon — Planetary Limb from Low Orbit (Solar-Synced)
@@ -357,64 +362,7 @@ object ShaderWallpaperRegistry {
             drawFallback = MaterialShaderWallpapers::drawFerrofluidFallback,
         ),
 
-        // 4. Wormhole — Einstein–Rosen Spacetime Throat
-        WallpaperPreset.LIVE_WORMHOLE to ShaderWallpaperSpec(
-            preset = WallpaperPreset.LIVE_WORMHOLE,
-            palettes = listOf(
-                ShaderPalette(
-                    id = "interstellar_blue",
-                    label = "Interstellar",
-                    swatchColor = 0xFF3EB8FF.toInt(),
-                    colorA = floatArrayOf(0.94f, 0.98f, 1.00f),
-                    colorB = floatArrayOf(0.24f, 0.72f, 1.00f),
-                    colorC = floatArrayOf(1.00f, 0.66f, 0.28f),
-                ),
-                ShaderPalette(
-                    id = "amber_rift",
-                    label = "Amber Rift",
-                    swatchColor = 0xFFFF8E24.toInt(),
-                    colorA = floatArrayOf(1.00f, 0.95f, 0.86f),
-                    colorB = floatArrayOf(1.00f, 0.54f, 0.14f),
-                    colorC = floatArrayOf(0.18f, 0.74f, 0.94f),
-                ),
-                ShaderPalette(
-                    id = "violet_fold",
-                    label = "Violet Fold",
-                    swatchColor = 0xFFAE52FF.toInt(),
-                    colorA = floatArrayOf(0.98f, 0.92f, 1.00f),
-                    colorB = floatArrayOf(0.68f, 0.30f, 1.00f),
-                    colorC = floatArrayOf(1.00f, 0.32f, 0.68f),
-                ),
-                ShaderPalette(
-                    id = "emerald_gate",
-                    label = "Emerald Gate",
-                    swatchColor = 0xFF24E0A4.toInt(),
-                    colorA = floatArrayOf(0.90f, 1.00f, 0.96f),
-                    colorB = floatArrayOf(0.14f, 0.88f, 0.64f),
-                    colorC = floatArrayOf(0.18f, 0.48f, 1.00f),
-                ),
-                ShaderPalette(
-                    id = "crimson_warp",
-                    label = "Hyper Red",
-                    swatchColor = 0xFFFF3658.toInt(),
-                    colorA = floatArrayOf(1.00f, 0.90f, 0.92f),
-                    colorB = floatArrayOf(0.98f, 0.20f, 0.34f),
-                    colorC = floatArrayOf(0.46f, 0.16f, 0.82f),
-                ),
-            ),
-            params = listOf(
-                ShaderParamSpec("Size", "Portal Radius", 0.52f) { scalePct(it) },
-                ShaderParamSpec("Warp", "Spacetime Curvature", 0.58f) { pct(it) },
-                ShaderParamSpec("Drift", "Tunnel Speed", 0.48f) { speedMult(it) },
-                ShaderParamSpec("Rim", "Einstein Ring Glow", 0.62f) { pct(it) },
-                ShaderParamSpec("Lattice", "Grid & Dual Stars", 0.55f) { pct(it) },
-                ShaderParamSpec("Position", "Vertical Position", 0.50f) { offsetLabel(it) },
-            ),
-            agslSource = CosmicShaderWallpapers.WORMHOLE_AGSL,
-            drawFallback = CosmicShaderWallpapers::drawWormholeFallback,
-        ),
-
-        // 5. Pulsar — Rotating Neutron Star & Dipole Magnetic Field
+        // 4. Pulsar — Rotating Neutron Star & Dipole Magnetic Field
         WallpaperPreset.LIVE_PULSAR to ShaderWallpaperSpec(
             preset = WallpaperPreset.LIVE_PULSAR,
             palettes = listOf(
@@ -471,136 +419,7 @@ object ShaderWallpaperRegistry {
             drawFallback = CosmicShaderWallpapers::drawPulsarFallback,
         ),
 
-        // 6. Chroma Torus — Refractive Liquid-Glass Ring
-        WallpaperPreset.LIVE_CHROMA_TORUS to ShaderWallpaperSpec(
-            preset = WallpaperPreset.LIVE_CHROMA_TORUS,
-            palettes = listOf(
-                ShaderPalette(
-                    id = "obsidian_prism",
-                    label = "Obsidian Prism",
-                    swatchColor = 0xFF4CE0FF.toInt(),
-                    colorA = floatArrayOf(1.00f, 1.00f, 1.00f),
-                    colorB = floatArrayOf(0.30f, 0.88f, 1.00f),
-                    colorC = floatArrayOf(0.66f, 0.34f, 1.00f),
-                    bgColor = floatArrayOf(0.014f, 0.018f, 0.036f),
-                    isLight = false,
-                ),
-                ShaderPalette(
-                    id = "frost_pearl",
-                    label = "Frost Pearl",
-                    swatchColor = 0xFFCDE8FF.toInt(),
-                    colorA = floatArrayOf(1.00f, 1.00f, 1.00f),
-                    colorB = floatArrayOf(0.42f, 0.78f, 0.98f),
-                    colorC = floatArrayOf(0.78f, 0.56f, 0.98f),
-                    bgColor = floatArrayOf(0.93f, 0.95f, 0.99f),
-                    isLight = true,
-                ),
-                ShaderPalette(
-                    id = "soap_prism",
-                    label = "Soap Film",
-                    swatchColor = 0xFFFF68C4.toInt(),
-                    colorA = floatArrayOf(1.00f, 0.98f, 0.94f),
-                    colorB = floatArrayOf(1.00f, 0.38f, 0.78f),
-                    colorC = floatArrayOf(0.22f, 0.94f, 0.88f),
-                    bgColor = floatArrayOf(0.018f, 0.016f, 0.028f),
-                    isLight = false,
-                ),
-                ShaderPalette(
-                    id = "smoked_amber",
-                    label = "Smoked Amber",
-                    swatchColor = 0xFFF7A834.toInt(),
-                    colorA = floatArrayOf(1.00f, 0.95f, 0.84f),
-                    colorB = floatArrayOf(1.00f, 0.66f, 0.18f),
-                    colorC = floatArrayOf(0.76f, 0.24f, 0.18f),
-                    bgColor = floatArrayOf(0.024f, 0.016f, 0.012f),
-                    isLight = false,
-                ),
-                ShaderPalette(
-                    id = "daylight_crystal",
-                    label = "Daylight Glass",
-                    swatchColor = 0xFF9CD0FF.toInt(),
-                    colorA = floatArrayOf(1.00f, 1.00f, 1.00f),
-                    colorB = floatArrayOf(0.28f, 0.64f, 0.98f),
-                    colorC = floatArrayOf(0.98f, 0.64f, 0.50f),
-                    bgColor = floatArrayOf(0.90f, 0.93f, 0.98f),
-                    isLight = true,
-                ),
-            ),
-            params = listOf(
-                ShaderParamSpec("Size", "Ring Scale", 0.52f) { scalePct(it) },
-                ShaderParamSpec("Thickness", "Glass Tube Profile", 0.48f) { pct(it) },
-                ShaderParamSpec("Tumble", "3D Tumble Speed", 0.45f) { speedMult(it) },
-                ShaderParamSpec("Prism", "Thin-Film Dispersion", 0.68f) { pct(it) },
-                ShaderParamSpec("Glow", "Refractive Sheen", 0.58f) { pct(it) },
-                ShaderParamSpec("Position", "Vertical Position", 0.50f) { offsetLabel(it) },
-            ),
-            agslSource = MaterialShaderWallpapers.CHROMA_TORUS_AGSL,
-            drawFallback = MaterialShaderWallpapers::drawChromaTorusFallback,
-        ),
-
-        // 7. Nebula Forge — Volumetric Deep-Space Pillars
-        WallpaperPreset.LIVE_NEBULA_FORGE to ShaderWallpaperSpec(
-            preset = WallpaperPreset.LIVE_NEBULA_FORGE,
-            palettes = listOf(
-                ShaderPalette(
-                    id = "carina",
-                    label = "Carina Gold",
-                    swatchColor = 0xFFFA9834.toInt(),
-                    colorA = floatArrayOf(1.00f, 0.95f, 0.84f),
-                    colorB = floatArrayOf(0.98f, 0.58f, 0.20f),
-                    colorC = floatArrayOf(0.14f, 0.62f, 0.86f),
-                    bgColor = floatArrayOf(0.010f, 0.015f, 0.030f),
-                ),
-                ShaderPalette(
-                    id = "orion",
-                    label = "Orion Violet",
-                    swatchColor = 0xFFA452FF.toInt(),
-                    colorA = floatArrayOf(1.00f, 0.92f, 0.98f),
-                    colorB = floatArrayOf(0.64f, 0.30f, 0.98f),
-                    colorC = floatArrayOf(0.18f, 0.72f, 1.00f),
-                    bgColor = floatArrayOf(0.014f, 0.010f, 0.034f),
-                ),
-                ShaderPalette(
-                    id = "lagoon",
-                    label = "Lagoon Rose",
-                    swatchColor = 0xFFF5488E.toInt(),
-                    colorA = floatArrayOf(1.00f, 0.92f, 0.90f),
-                    colorB = floatArrayOf(0.96f, 0.28f, 0.56f),
-                    colorC = floatArrayOf(0.16f, 0.36f, 0.88f),
-                    bgColor = floatArrayOf(0.018f, 0.010f, 0.026f),
-                ),
-                ShaderPalette(
-                    id = "pillars_emerald",
-                    label = "Emerald Mist",
-                    swatchColor = 0xFF28D094.toInt(),
-                    colorA = floatArrayOf(0.92f, 1.00f, 0.96f),
-                    colorB = floatArrayOf(0.16f, 0.82f, 0.58f),
-                    colorC = floatArrayOf(0.92f, 0.56f, 0.18f),
-                    bgColor = floatArrayOf(0.010f, 0.022f, 0.020f),
-                ),
-                ShaderPalette(
-                    id = "veil_ice",
-                    label = "Veil Ice",
-                    swatchColor = 0xFF48ACFF.toInt(),
-                    colorA = floatArrayOf(0.95f, 0.98f, 1.00f),
-                    colorB = floatArrayOf(0.28f, 0.68f, 1.00f),
-                    colorC = floatArrayOf(0.94f, 0.24f, 0.34f),
-                    bgColor = floatArrayOf(0.010f, 0.014f, 0.028f),
-                ),
-            ),
-            params = listOf(
-                ShaderParamSpec("Density", "Nebula Cloud Density", 0.58f) { pct(it) },
-                ShaderParamSpec("Drift", "Cosmic Drift Speed", 0.42f) { speedMult(it) },
-                ShaderParamSpec("Stars", "Stellar Nursery", 0.62f) { pct(it) },
-                ShaderParamSpec("Scale", "Pillar Zoom", 0.50f) { scalePct(it) },
-                ShaderParamSpec("Depth", "Volumetric Parallax", 0.60f) { pct(it) },
-                ShaderParamSpec("Position", "Vertical Framing", 0.50f) { offsetLabel(it) },
-            ),
-            agslSource = CosmicShaderWallpapers.NEBULA_FORGE_AGSL,
-            drawFallback = CosmicShaderWallpapers::drawNebulaForgeFallback,
-        ),
-
-        // 8. Abyssal Glow — Bioluminescent Deep-Sea Jellyfish
+        // 5. Abyssal Glow — Bioluminescent Deep-Sea Jellyfish
         WallpaperPreset.LIVE_ABYSSAL_GLOW to ShaderWallpaperSpec(
             preset = WallpaperPreset.LIVE_ABYSSAL_GLOW,
             palettes = listOf(
@@ -852,7 +671,7 @@ object ShaderWallpaperPrefs {
 }
 
 /**
- * Shared GPU AGSL [RuntimeShader] + Canvas fallback dispatcher for all 10 procedural
+ * Shared GPU AGSL [RuntimeShader] + Canvas fallback dispatcher for all procedural
  * shader wallpapers. Compiles each AGSL shader lazily per thread and isolates failures
  * per preset so a driver issue never disrupts other wallpapers.
  */

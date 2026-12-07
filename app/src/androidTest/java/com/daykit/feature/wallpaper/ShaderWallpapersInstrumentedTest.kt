@@ -13,7 +13,7 @@ import org.junit.runner.RunWith
 class ShaderWallpapersInstrumentedTest {
 
     @Test
-    fun allTenAgslShadersCompileAndAcceptUniformsOnAndroid() {
+    fun allAgslShadersCompileAndAcceptUniformsOnAndroid() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
 
         for ((preset, spec) in ShaderWallpaperRegistry.allSpecs) {
@@ -47,7 +47,7 @@ class ShaderWallpapersInstrumentedTest {
     }
 
     @Test
-    fun allTenFallbackRenderersProduceNonUniformBitmaps() {
+    fun allFallbackRenderersProduceNonUniformBitmaps() {
         for ((preset, spec) in ShaderWallpaperRegistry.allSpecs) {
             val cfg = spec.defaultConfig()
             val bmp = LiquidGlassWallpaperRenderer.renderBitmap(
@@ -74,12 +74,12 @@ class ShaderWallpapersInstrumentedTest {
     @Test
     fun shaderWallpaperPrefsRoundTripAndReset() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val preset = WallpaperPreset.LIVE_CHROMA_TORUS
+        val preset = WallpaperPreset.LIVE_NEBULA_FORGE
         val spec = ShaderWallpaperRegistry.specFor(preset)!!
         val original = ShaderWallpaperPrefs.load(context, preset)
         try {
             val custom = ShaderWallpaperConfig(
-                paletteId = "frost_pearl",
+                paletteId = "orion",
                 p1 = 0.72f,
                 p2 = 0.34f,
                 p3 = 0.88f,
@@ -89,7 +89,7 @@ class ShaderWallpapersInstrumentedTest {
             )
             ShaderWallpaperPrefs.save(context, preset, custom)
             val loaded = ShaderWallpaperPrefs.load(context, preset)
-            assertEquals("frost_pearl", loaded.paletteId)
+            assertEquals("orion", loaded.paletteId)
             assertEquals(0.72f, loaded.p1, 0.001f)
             assertEquals(0.34f, loaded.p2, 0.001f)
             assertEquals(0.88f, loaded.p3, 0.001f)

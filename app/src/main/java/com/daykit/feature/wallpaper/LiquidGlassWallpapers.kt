@@ -15,7 +15,7 @@ import kotlin.math.sin
 
 /**
  * Built-in procedural DayKit wallpapers crafted specifically for Liquid Glass
- * widgets and cards: 11 flagship GPU AGSL Live shaders (Singularity + 10 studio
+ * widgets and cards: 8 flagship GPU AGSL Live shaders (Singularity + 7 studio
  * shaders), 2 procedural Live gradients, and 2 Static backdrops.
  *
  * Rendered 100% in code with resolution-independent coordinates and dithered
@@ -35,9 +35,9 @@ enum class WallpaperPreset(
         isLive = true,
         isDark = true,
     ),
-    LIVE_SOLAR_ECLIPSE(
-        id = "live_solar_eclipse",
-        title = "Totality",
+    LIVE_NEBULA_FORGE(
+        id = "live_nebula_forge",
+        title = "Nebula Forge",
         subtitle = "Live · Dark",
         isLive = true,
         isDark = true,
@@ -56,30 +56,9 @@ enum class WallpaperPreset(
         isLive = true,
         isDark = true,
     ),
-    LIVE_WORMHOLE(
-        id = "live_wormhole",
-        title = "Wormhole",
-        subtitle = "Live · Dark",
-        isLive = true,
-        isDark = true,
-    ),
     LIVE_PULSAR(
         id = "live_pulsar",
         title = "Pulsar",
-        subtitle = "Live · Dark",
-        isLive = true,
-        isDark = true,
-    ),
-    LIVE_CHROMA_TORUS(
-        id = "live_chroma_torus",
-        title = "Chroma Torus",
-        subtitle = "Live · Dark / Light",
-        isLive = true,
-        isDark = true,
-    ),
-    LIVE_NEBULA_FORGE(
-        id = "live_nebula_forge",
-        title = "Nebula Forge",
         subtitle = "Live · Dark",
         isLive = true,
         isDark = true,
@@ -134,7 +113,7 @@ enum class WallpaperPreset(
         isDark = true,
     );
 
-    /** True for the 10 configurable AGSL shader presets powered by [ShaderWallpaperRegistry]. */
+    /** True for the configurable AGSL shader presets powered by [ShaderWallpaperRegistry]. */
     val hasShaderStudio: Boolean
         get() = ShaderWallpaperRegistry.specFor(this) != null
 
@@ -189,13 +168,10 @@ object LiquidGlassWallpaperRenderer {
         if (width <= 0f || height <= 0f) return
         when (preset) {
             WallpaperPreset.LIVE_BLACK_HOLE -> BlackHoleRenderer.draw(canvas, width, height, timeSeconds, blackHoleConfig)
-            WallpaperPreset.LIVE_SOLAR_ECLIPSE,
+            WallpaperPreset.LIVE_NEBULA_FORGE,
             WallpaperPreset.LIVE_ORBITAL_HORIZON,
             WallpaperPreset.LIVE_FERROFLUID,
-            WallpaperPreset.LIVE_WORMHOLE,
             WallpaperPreset.LIVE_PULSAR,
-            WallpaperPreset.LIVE_CHROMA_TORUS,
-            WallpaperPreset.LIVE_NEBULA_FORGE,
             WallpaperPreset.LIVE_ABYSSAL_GLOW,
             WallpaperPreset.LIVE_SILK_INK,
             WallpaperPreset.LIVE_TOPO_PULSE,

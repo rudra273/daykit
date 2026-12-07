@@ -197,15 +197,12 @@ class CanvasUtilsTest {
     }
 
     @Test
-    fun allTenShaderWallpapersHaveValidSpecsPalettesAndAgslContract() {
+    fun allSevenShaderWallpapersHaveValidSpecsPalettesAndAgslContract() {
         val shaderPresets = listOf(
-            WallpaperPreset.LIVE_SOLAR_ECLIPSE,
+            WallpaperPreset.LIVE_NEBULA_FORGE,
             WallpaperPreset.LIVE_ORBITAL_HORIZON,
             WallpaperPreset.LIVE_FERROFLUID,
-            WallpaperPreset.LIVE_WORMHOLE,
             WallpaperPreset.LIVE_PULSAR,
-            WallpaperPreset.LIVE_CHROMA_TORUS,
-            WallpaperPreset.LIVE_NEBULA_FORGE,
             WallpaperPreset.LIVE_ABYSSAL_GLOW,
             WallpaperPreset.LIVE_SILK_INK,
             WallpaperPreset.LIVE_TOPO_PULSE,
@@ -213,7 +210,7 @@ class CanvasUtilsTest {
 
         val uniqueIds = WallpaperPreset.entries.map { it.id }.toSet()
         assertEquals(WallpaperPreset.entries.size, uniqueIds.size)
-        assertEquals(10, ShaderWallpaperRegistry.allSpecs.size)
+        assertEquals(7, ShaderWallpaperRegistry.allSpecs.size)
 
         val requiredUniforms = listOf(
             "uniform float2 uResolution;",
@@ -311,11 +308,15 @@ class CanvasUtilsTest {
         }
 
         // Adaptive Dark/Light palette detection
-        val lightTorus = ShaderWallpaperRegistry.specFor(WallpaperPreset.LIVE_CHROMA_TORUS)!!
-            .defaultConfig().copy(paletteId = "frost_pearl")
-        assertFalse(WallpaperPreset.LIVE_CHROMA_TORUS.effectiveIsDark(lightTorus))
-        val darkTorus = lightTorus.copy(paletteId = "obsidian_prism")
-        assertTrue(WallpaperPreset.LIVE_CHROMA_TORUS.effectiveIsDark(darkTorus))
+        val lightFerro = ShaderWallpaperRegistry.specFor(WallpaperPreset.LIVE_FERROFLUID)!!
+            .defaultConfig().copy(paletteId = "pearl_silver")
+        assertFalse(WallpaperPreset.LIVE_FERROFLUID.effectiveIsDark(lightFerro))
+        val darkFerro = lightFerro.copy(paletteId = "obsidian_chrome")
+        assertTrue(WallpaperPreset.LIVE_FERROFLUID.effectiveIsDark(darkFerro))
+
+        val lightSilk = ShaderWallpaperRegistry.specFor(WallpaperPreset.LIVE_SILK_INK)!!
+            .defaultConfig().copy(paletteId = "sakura_light")
+        assertFalse(WallpaperPreset.LIVE_SILK_INK.effectiveIsDark(lightSilk))
 
         val lightTopo = ShaderWallpaperRegistry.specFor(WallpaperPreset.LIVE_TOPO_PULSE)!!
             .defaultConfig().copy(paletteId = "paper_ink")
