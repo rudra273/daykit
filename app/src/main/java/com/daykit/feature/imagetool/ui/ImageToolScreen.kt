@@ -269,7 +269,9 @@ fun ImageToolScreen(container: AppContainer, onBack: () -> Unit) {
             }
 
             result?.let { out ->
-                val preview = remember(out) { BitmapFactory.decodeByteArray(out.bytes, 0, out.bytes.size)?.asImageBitmap() }
+                val preview by androidx.compose.runtime.produceState<ImageBitmap?>(initialValue = null, key1 = out) {
+                    value = withContext(Dispatchers.IO) { decodeBoundedPreview(out.bytes, maxEdge = 1600) }
+                }
                 AppCard(modifier = Modifier.fillMaxWidth()) {
                     preview?.let {
                         Image(
@@ -329,9 +331,24 @@ private fun SectionLabel(text: String) {
     Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.extendedColors.textMuted)
 }
 
+private fun decodeBoundedPreview(bytes: ByteArray, maxEdge: Int): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    val w = bounds.outWidth
+    val h = bounds.outHeight
+    if (w <= 0 || h <= 0) return null
+    var sample = 1
+    while (w / sample > maxEdge || h / sample > maxEdge) sample *= 2
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+}
+
 private fun Context.shareableImageUri(fileName: String, bytes: ByteArray): Uri {
     val dir = File(cacheDir, "image-share").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
-    val file = File(dir, fileName.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+    val sanitized = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_").trimStart('.')
+    val safeName = if (sanitized.isBlank() || sanitized == "." || sanitized == "..") "image.jpg" else sanitized
+    val file = File(dir, safeName)
+    require(file.canonicalPath.startsWith(dir.canonicalPath + File.separator)) { "Invalid share filename" }
     file.writeBytes(bytes)
     return FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
 }
@@ -342,5 +359,5 @@ private fun Context.shareImage(uri: Uri, mime: String) {
         putExtra(Intent.EXTRA_STREAM, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    startActivity(Intent.createChooser(intent, "Share image"))
+    runCatching { startActivity(Intent.createChooser(intent, "Share image")) }
 }

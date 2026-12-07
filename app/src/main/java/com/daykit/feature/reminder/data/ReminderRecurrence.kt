@@ -43,32 +43,88 @@ data class ReminderRecurrence(
         }
         val anchor = Instant.ofEpochMilli(anchorMillis).atZone(zone)
         val start = anchor.toLocalDate()
-        var date = maxOf(start, Instant.ofEpochMilli(afterMillis).atZone(zone).toLocalDate())
-        // At most one interval plus a leap-year cycle is needed for these supported rules.
-        val limit = date.plusYears(interval.toLong() + 8)
-        while (!date.isAfter(limit)) {
-            if (untilEpochDay != null && date.toEpochDay() > untilEpochDay) return null
-            val matches = when (frequency) {
-                ReminderFrequency.MINUTELY, ReminderFrequency.HOURLY -> error("Handled above")
-                ReminderFrequency.DAILY -> ChronoUnit.DAYS.between(start, date) % interval == 0L
-                ReminderFrequency.WEEKLY -> {
-                    val startWeek = start.minusDays((start.dayOfWeek.value - 1).toLong())
-                    val week = date.minusDays((date.dayOfWeek.value - 1).toLong())
-                    ChronoUnit.WEEKS.between(startWeek, week) % interval == 0L &&
-                        weekdays and (1 shl (date.dayOfWeek.value - 1)) != 0
+        val anchorTime = anchor.toLocalTime()
+        val baseDate = maxOf(start, Instant.ofEpochMilli(afterMillis).atZone(zone).toLocalDate())
+
+        fun withinUntil(date: LocalDate): Boolean =
+            untilEpochDay == null || date.toEpochDay() <= untilEpochDay
+
+        fun candidateMillis(date: LocalDate): Long =
+            date.atTime(anchorTime).atZone(zone).toInstant().toEpochMilli()
+
+        return when (frequency) {
+            ReminderFrequency.MINUTELY, ReminderFrequency.HOURLY -> error("Handled above")
+
+            ReminderFrequency.DAILY -> {
+                val diffDays = ChronoUnit.DAYS.between(start, baseDate)
+                val rem = diffDays % interval
+                var date = if (rem == 0L) baseDate else baseDate.plusDays(interval - rem)
+                repeat(3) {
+                    if (!withinUntil(date)) return null
+                    val candidate = candidateMillis(date)
+                    if (candidate >= anchorMillis && candidate > afterMillis) return candidate
+                    date = date.plusDays(interval.toLong())
                 }
-                ReminderFrequency.MONTHLY -> ChronoUnit.MONTHS.between(start.withDayOfMonth(1), date.withDayOfMonth(1)) % interval == 0L &&
-                    date.dayOfMonth == minOf(start.dayOfMonth, date.lengthOfMonth())
-                ReminderFrequency.YEARLY -> (date.year - start.year) % interval == 0 && date.month == start.month &&
-                    date.dayOfMonth == minOf(start.dayOfMonth, date.lengthOfMonth())
+                null
             }
-            if (matches) {
-                val candidate = date.atTime(anchor.toLocalTime()).atZone(zone).toInstant().toEpochMilli()
-                if (candidate >= anchorMillis && candidate > afterMillis) return candidate
+
+            ReminderFrequency.WEEKLY -> {
+                val startWeek = start.minusDays((start.dayOfWeek.value - 1).toLong())
+                val baseWeek = baseDate.minusDays((baseDate.dayOfWeek.value - 1).toLong())
+                val weeksBetween = ChronoUnit.WEEKS.between(startWeek, baseWeek)
+                val rem = weeksBetween % interval
+                var weekStart = if (rem == 0L) baseWeek else baseWeek.plusWeeks(interval - rem)
+                repeat(3) {
+                    for (offset in 0..6) {
+                        if (weekdays and (1 shl offset) == 0) continue
+                        val date = weekStart.plusDays(offset.toLong())
+                        if (!withinUntil(date)) return null
+                        if (!date.isBefore(baseDate)) {
+                            val candidate = candidateMillis(date)
+                            if (candidate >= anchorMillis && candidate > afterMillis) return candidate
+                        }
+                    }
+                    weekStart = weekStart.plusWeeks(interval.toLong())
+                }
+                null
             }
-            date = date.plusDays(1)
+
+            ReminderFrequency.MONTHLY -> {
+                val startMonth = start.withDayOfMonth(1)
+                val baseMonth = baseDate.withDayOfMonth(1)
+                val monthsBetween = ChronoUnit.MONTHS.between(startMonth, baseMonth)
+                val rem = monthsBetween % interval
+                var month = if (rem == 0L) baseMonth else baseMonth.plusMonths(interval - rem)
+                repeat(3) {
+                    val date = month.withDayOfMonth(minOf(start.dayOfMonth, month.lengthOfMonth()))
+                    if (!withinUntil(date)) return null
+                    if (!date.isBefore(baseDate)) {
+                        val candidate = candidateMillis(date)
+                        if (candidate >= anchorMillis && candidate > afterMillis) return candidate
+                    }
+                    month = month.plusMonths(interval.toLong())
+                }
+                null
+            }
+
+            ReminderFrequency.YEARLY -> {
+                val yearsBetween = (baseDate.year - start.year).toLong()
+                val rem = yearsBetween % interval
+                var year = baseDate.year.toLong() + if (rem == 0L) 0L else (interval - rem)
+                repeat(3) {
+                    if (year > java.time.Year.MAX_VALUE.toLong()) return null
+                    val ym = java.time.YearMonth.of(year.toInt(), start.month)
+                    val date = ym.atDay(minOf(start.dayOfMonth, ym.lengthOfMonth()))
+                    if (!withinUntil(date)) return null
+                    if (!date.isBefore(baseDate)) {
+                        val candidate = candidateMillis(date)
+                        if (candidate >= anchorMillis && candidate > afterMillis) return candidate
+                    }
+                    year += interval.toLong()
+                }
+                null
+            }
         }
-        return null
     }
 
     fun encode(): String = listOf(frequency.name, interval, weekdays, untilEpochDay ?: "", zoneId, anchorMillis).joinToString("|")

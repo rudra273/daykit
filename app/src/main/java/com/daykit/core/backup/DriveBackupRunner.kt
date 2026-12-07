@@ -9,6 +9,7 @@ import com.google.android.gms.common.api.Scope
 import com.google.android.gms.tasks.Tasks
 import com.daykit.core.data.AppPreferences
 import com.daykit.core.data.SecureSettingRepository
+import com.daykit.core.security.SensitiveDataLockedException
 import com.daykit.core.security.SensitiveKeyManager
 import com.daykit.feature.notifications.data.DayKitNotificationCenter
 import com.daykit.feature.notifications.data.NotificationSource
@@ -19,6 +20,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -80,9 +82,12 @@ class DriveBackupRunner(
     }
 
     private suspend fun runIfDueInternal(nowMillis: Long): Outcome {
-        val schedule = DriveBackupSchedule.fromValue(
-            settings.getString(SecureSettingRepository.KEY_DRIVE_BACKUP_SCHEDULE),
-        )
+        val rawSchedule = settings.getString(SecureSettingRepository.KEY_DRIVE_BACKUP_SCHEDULE)
+        val hasAccount = !settings.getString(SecureSettingRepository.KEY_DRIVE_ACCOUNT_EMAIL).isNullOrBlank()
+        // If the user only configured a backup password for local files and has neither
+        // selected a Google account nor chosen a Drive schedule, do not attempt Drive auth.
+        if (rawSchedule == null && !hasAccount) return Outcome.NotScheduled
+        val schedule = DriveBackupSchedule.fromValue(rawSchedule)
         val intervalMillis = schedule.intervalMillis() ?: return Outcome.NotScheduled
 
         // Defensive: the caller only invokes this after the unlock gate, but the key
@@ -127,13 +132,18 @@ class DriveBackupRunner(
             includeAppLock = settings.getBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_APP_LOCK) == true,
             includeEventLight = settings.getBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_EVENT_LIGHT) == true,
             includeAppPreferences = settings.getBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_APP_PREFERENCES) == true,
+            includeDayflow = settings.getBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_DAYFLOW) == true,
+            includeFocus = settings.getBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_FOCUS) == true,
         )
 
         val accessToken = authorize() ?: return Outcome.NeedsAuthorization
+        if (!sensitiveKeyManager.isUnlocked()) return Outcome.Locked
 
         val passwordChars = password.toCharArray()
         return runCatching {
             val encryptedBackup = backupService.exportEncrypted(passwordChars, includedToolKeys)
+            // Guard against the vault locking while exportEncrypted was running.
+            if (!sensitiveKeyManager.isUnlocked()) throw SensitiveDataLockedException()
             val upload = driveClient.uploadBackup(
                 accessToken = accessToken,
                 encryptedBackup = encryptedBackup,
@@ -178,6 +188,9 @@ class DriveBackupRunner(
                 Outcome.Completed
             },
             onFailure = { error ->
+                if (error is SensitiveDataLockedException) {
+                    return@fold Outcome.Locked
+                }
                 Log.w(TAG, "Scheduled backup failed", error)
                 val message = userFacingError(error, fallback = "Automatic backup failed")
                 settings.putString(
@@ -216,7 +229,7 @@ class DriveBackupRunner(
             .build()
 
         val result = runCatching {
-            Tasks.await(Identity.getAuthorizationClient(context).authorize(request))
+            Tasks.await(Identity.getAuthorizationClient(context).authorize(request), 30, TimeUnit.SECONDS)
         }.getOrElse { error ->
             Log.w(TAG, "Drive authorization failed", error)
             settings.putBoolean(SecureSettingRepository.KEY_DRIVE_NEEDS_AUTHORIZATION, true)

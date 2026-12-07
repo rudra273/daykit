@@ -19,8 +19,17 @@ fun unlockWithMasterPin(
     pin: String,
 ): PinVerifyResult {
     return when (val verifyResult = credentialRepository.verify(pin.toCharArray())) {
-        PinVerifyResult.Success ->
-            if (sensitiveKeyManager.unlock(pin.toCharArray())) PinVerifyResult.Success else PinVerifyResult.Wrong
+        PinVerifyResult.Success -> {
+            if (!sensitiveKeyManager.isInitialized()) {
+                // Heal a first-run crash between saveCredential() and initialize().
+                sensitiveKeyManager.initialize(pin.toCharArray())
+                PinVerifyResult.Success
+            } else if (sensitiveKeyManager.unlock(pin.toCharArray())) {
+                PinVerifyResult.Success
+            } else {
+                PinVerifyResult.Wrong
+            }
+        }
 
         PinVerifyResult.Wrong ->
             if (sensitiveKeyManager.isInitialized() && sensitiveKeyManager.unlock(pin.toCharArray())) {

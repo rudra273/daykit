@@ -3,6 +3,7 @@ package com.daykit.feature.widget
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -38,6 +39,63 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+/**
+ * Non-exported receiver for Event Light widget clicks and notification actions so external apps
+ * cannot toggle the Edge Light overlay or mutate its settings via the exported AppWidgetProvider.
+ */
+class EventLightActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        when (intent.action) {
+            EventLightWidgetProvider.ACTION_TOGGLE -> {
+                val current = EventLightStore.get(context)
+                if (current.enabled) turnOff(context) else turnOn(context)
+            }
+            EventLightWidgetProvider.ACTION_TURN_ON -> turnOn(context)
+            EventLightWidgetProvider.ACTION_TURN_OFF -> turnOff(context)
+            EventLightWidgetProvider.ACTION_SET_THICKNESS -> {
+                val fraction = intent.getFloatExtra(EventLightWidgetProvider.EXTRA_FRACTION, -1f)
+                if (fraction in 0f..1f) {
+                    val dp = EVENT_LIGHT_MIN_THICKNESS_DP +
+                        fraction * (EVENT_LIGHT_MAX_THICKNESS_DP - EVENT_LIGHT_MIN_THICKNESS_DP)
+                    EventLightStore.setThickness(context, dp)
+                    EventLightWidgetProvider.refreshAll(context)
+                }
+            }
+            EventLightWidgetProvider.ACTION_SET_COLOR_TEMP -> {
+                val fraction = intent.getFloatExtra(EventLightWidgetProvider.EXTRA_FRACTION, -1f)
+                if (fraction in 0f..1f) {
+                    EventLightStore.setColorTemp(context, fraction)
+                    EventLightWidgetProvider.refreshAll(context)
+                }
+            }
+        }
+    }
+
+    private fun turnOn(context: Context) {
+        FrontCameraMonitor.dismissNotification(context)
+        if (!Settings.canDrawOverlays(context)) {
+            runCatching {
+                val settingsIntent = PermissionIntents.overlaySettings(context).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(settingsIntent)
+            }
+            EventLightWidgetProvider.refreshAll(context)
+            return
+        }
+        val started = EventLightService.start(context)
+        EventLightStore.setEnabled(context, started)
+        EventLightWidgetProvider.refreshAll(context)
+    }
+
+    private fun turnOff(context: Context) {
+        FrontCameraMonitor.dismissNotification(context)
+        EventLightStore.setEnabled(context, false)
+        EventLightService.stop(context)
+        EventLightWidgetProvider.refreshAll(context)
+    }
+}
+
 class EventLightWidgetProvider : AppWidgetProvider() {
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
@@ -54,66 +112,15 @@ class EventLightWidgetProvider : AppWidgetProvider() {
         updateWidgets(context, appWidgetManager, intArrayOf(appWidgetId))
     }
 
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        when (intent.action) {
-            ACTION_TOGGLE -> {
-                val current = EventLightStore.get(context)
-                if (current.enabled) turnOff(context) else turnOn(context)
-            }
-            ACTION_TURN_ON -> turnOn(context)
-            ACTION_TURN_OFF -> turnOff(context)
-            ACTION_SET_THICKNESS -> {
-                val fraction = intent.getFloatExtra(EXTRA_FRACTION, -1f)
-                if (fraction in 0f..1f) {
-                    val dp = EVENT_LIGHT_MIN_THICKNESS_DP +
-                        fraction * (EVENT_LIGHT_MAX_THICKNESS_DP - EVENT_LIGHT_MIN_THICKNESS_DP)
-                    EventLightStore.setThickness(context, dp)
-                    refreshAll(context)
-                }
-            }
-            ACTION_SET_COLOR_TEMP -> {
-                val fraction = intent.getFloatExtra(EXTRA_FRACTION, -1f)
-                if (fraction in 0f..1f) {
-                    EventLightStore.setColorTemp(context, fraction)
-                    refreshAll(context)
-                }
-            }
-        }
-    }
-
-    private fun turnOn(context: Context) {
-        FrontCameraMonitor.dismissNotification(context)
-        if (!Settings.canDrawOverlays(context)) {
-            runCatching {
-                val settingsIntent = PermissionIntents.overlaySettings(context).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(settingsIntent)
-            }
-            refreshAll(context)
-            return
-        }
-        EventLightStore.setEnabled(context, true)
-        EventLightService.start(context)
-        refreshAll(context)
-    }
-
-    private fun turnOff(context: Context) {
-        FrontCameraMonitor.dismissNotification(context)
-        EventLightStore.setEnabled(context, false)
-        EventLightService.stop(context)
-        refreshAll(context)
-    }
-
     companion object {
         const val ACTION_TOGGLE = "com.daykit.feature.widget.ACTION_TOGGLE_EVENT_LIGHT"
         const val ACTION_TURN_ON = "com.daykit.feature.widget.ACTION_TURN_ON_EVENT_LIGHT"
         const val ACTION_TURN_OFF = "com.daykit.feature.widget.ACTION_TURN_OFF_EVENT_LIGHT"
         const val ACTION_SET_THICKNESS = "com.daykit.feature.widget.ACTION_SET_EVENT_LIGHT_THICKNESS"
         const val ACTION_SET_COLOR_TEMP = "com.daykit.feature.widget.ACTION_SET_EVENT_LIGHT_TEMP"
-        private const val EXTRA_FRACTION = "extra_fraction"
+        internal const val EXTRA_FRACTION = "extra_fraction"
         private const val WIDE_THRESHOLD_DP = 210
+        private const val MAX_WIDGET_PIXELS = 200_000
 
         private val THICK_HIT_IDS = intArrayOf(
             R.id.hit_thick_0,
@@ -146,14 +153,26 @@ class EventLightWidgetProvider : AppWidgetProvider() {
         fun updateWidgets(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
             if (appWidgetIds.isEmpty()) return
             val settings = EventLightStore.get(context)
-            val isOn = settings.enabled && Settings.canDrawOverlays(context)
+            val canOverlay = Settings.canDrawOverlays(context)
+            val isOn = settings.enabled && canOverlay
 
-            val togglePendingIntent = PendingIntent.getBroadcast(
-                context,
-                ACTION_TOGGLE.hashCode(),
-                Intent(context, EventLightWidgetProvider::class.java).apply { action = ACTION_TOGGLE },
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
+            // Use PendingIntent.getActivity directly when overlay permission is missing so Android 14+
+            // background activity launch (BAL) restrictions never silently block opening Settings.
+            val togglePendingIntent = if (!canOverlay) {
+                PendingIntent.getActivity(
+                    context,
+                    ACTION_TOGGLE.hashCode() + 1,
+                    PermissionIntents.overlaySettings(context).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            } else {
+                PendingIntent.getBroadcast(
+                    context,
+                    ACTION_TOGGLE.hashCode(),
+                    Intent(context, EventLightActionReceiver::class.java).apply { action = ACTION_TOGGLE },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            }
 
             appWidgetIds.forEach { appWidgetId ->
                 val options = appWidgetManager.getAppWidgetOptions(appWidgetId)
@@ -161,33 +180,40 @@ class EventLightWidgetProvider : AppWidgetProvider() {
                 val minHeightDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 84).coerceAtLeast(72)
                 val isWide = minWidthDp >= WIDE_THRESHOLD_DP
 
-                val views = if (isWide) {
-                    val bitmap = renderWideWidgetBitmap(
+                val bitmap = if (isWide) {
+                    renderWideWidgetBitmap(
                         widthDp = minWidthDp,
                         heightDp = minHeightDp,
                         settings = settings,
                         isOn = isOn,
                     )
-                    RemoteViews(context.packageName, R.layout.widget_event_light_wide).apply {
-                        setImageViewBitmap(R.id.widget_event_light_canvas, bitmap)
-                        setOnClickPendingIntent(R.id.widget_event_light_toggle_zone, togglePendingIntent)
-                        bindSliderHitZones(context, this, THICK_HIT_IDS, ACTION_SET_THICKNESS, 100)
-                        bindSliderHitZones(context, this, TEMP_HIT_IDS, ACTION_SET_COLOR_TEMP, 200)
-                    }
                 } else {
-                    val bitmap = renderCompactWidgetBitmap(
+                    renderCompactWidgetBitmap(
                         widthDp = minWidthDp,
                         heightDp = minHeightDp,
                         settings = settings,
                         isOn = isOn,
                     )
-                    RemoteViews(context.packageName, R.layout.widget_event_light).apply {
-                        setImageViewBitmap(R.id.widget_event_light_canvas, bitmap)
-                        setOnClickPendingIntent(R.id.widget_root, togglePendingIntent)
-                        setOnClickPendingIntent(R.id.widget_event_light_canvas, togglePendingIntent)
-                    }
                 }
-                appWidgetManager.updateAppWidget(appWidgetId, views)
+                try {
+                    val views = if (isWide) {
+                        RemoteViews(context.packageName, R.layout.widget_event_light_wide).apply {
+                            setImageViewBitmap(R.id.widget_event_light_canvas, bitmap)
+                            setOnClickPendingIntent(R.id.widget_event_light_toggle_zone, togglePendingIntent)
+                            bindSliderHitZones(context, this, THICK_HIT_IDS, ACTION_SET_THICKNESS, 100)
+                            bindSliderHitZones(context, this, TEMP_HIT_IDS, ACTION_SET_COLOR_TEMP, 200)
+                        }
+                    } else {
+                        RemoteViews(context.packageName, R.layout.widget_event_light).apply {
+                            setImageViewBitmap(R.id.widget_event_light_canvas, bitmap)
+                            setOnClickPendingIntent(R.id.widget_root, togglePendingIntent)
+                            setOnClickPendingIntent(R.id.widget_event_light_canvas, togglePendingIntent)
+                        }
+                    }
+                    appWidgetManager.updateAppWidget(appWidgetId, views)
+                } finally {
+                    bitmap.recycle()
+                }
             }
         }
 
@@ -201,7 +227,7 @@ class EventLightWidgetProvider : AppWidgetProvider() {
             val lastIndex = (hitIds.size - 1).coerceAtLeast(1)
             hitIds.forEachIndexed { index, viewId ->
                 val fraction = index.toFloat() / lastIndex.toFloat()
-                val intent = Intent(context, EventLightWidgetProvider::class.java).apply {
+                val intent = Intent(context, EventLightActionReceiver::class.java).apply {
                     this.action = action
                     putExtra(EXTRA_FRACTION, fraction)
                 }
@@ -215,6 +241,16 @@ class EventLightWidgetProvider : AppWidgetProvider() {
             }
         }
 
+        private fun clampWidgetSize(width: Int, height: Int): Pair<Int, Int> {
+            val safeW = width.coerceAtLeast(120)
+            val safeH = height.coerceAtLeast(120)
+            val pixels = safeW.toLong() * safeH.toLong()
+            if (pixels <= MAX_WIDGET_PIXELS) return safeW to safeH
+            val scale = sqrt(MAX_WIDGET_PIXELS.toDouble() / pixels.toDouble())
+            return (safeW * scale).toInt().coerceAtLeast(120) to
+                (safeH * scale).toInt().coerceAtLeast(120)
+        }
+
         /**
          * Compact mode (< 210dp wide): just the glowing macOS Edge Light rectangle icon.
          */
@@ -225,16 +261,17 @@ class EventLightWidgetProvider : AppWidgetProvider() {
             isOn: Boolean,
         ): Bitmap {
             val aspect = (widthDp.toFloat() / heightDp.toFloat()).coerceIn(0.65f, 3.2f)
-            val basePx = 360f
-            val w: Int
-            val h: Int
+            val basePx = 300f
+            val rawW: Int
+            val rawH: Int
             if (aspect >= 1f) {
-                h = basePx.roundToInt()
-                w = (basePx * aspect).roundToInt().coerceAtMost(960)
+                rawH = basePx.roundToInt()
+                rawW = (basePx * aspect).roundToInt().coerceAtMost(640)
             } else {
-                w = basePx.roundToInt()
-                h = (basePx / aspect).roundToInt().coerceAtMost(960)
+                rawW = basePx.roundToInt()
+                rawH = (basePx / aspect).roundToInt().coerceAtMost(640)
             }
+            val (w, h) = clampWidgetSize(rawW, rawH)
 
             val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
@@ -281,9 +318,12 @@ class EventLightWidgetProvider : AppWidgetProvider() {
             settings: EventLightSettings,
             isOn: Boolean,
         ): Bitmap {
-            val scale = 3f
-            val w = (widthDp * scale).roundToInt().coerceIn(620, 1280)
-            val h = (heightDp * scale).roundToInt().coerceIn(240, 720)
+            val rawScale = 2.2f
+            val (w, h) = clampWidgetSize(
+                (widthDp * rawScale).roundToInt().coerceIn(440, 720),
+                (heightDp * rawScale).roundToInt().coerceIn(180, 420),
+            )
+            val scale = (w.toFloat() / widthDp.toFloat()).coerceIn(1.2f, 2.5f)
             val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
             val minDim = min(w, h).toFloat()

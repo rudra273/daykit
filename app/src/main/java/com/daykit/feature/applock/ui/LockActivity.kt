@@ -1,11 +1,14 @@
 package com.daykit.feature.applock.ui
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -53,8 +56,10 @@ import com.daykit.core.data.SecureSettingRepository
 import com.daykit.core.designsystem.DayKitTheme
 import com.daykit.core.designsystem.components.FrostedLockBackground
 import com.daykit.core.security.BiometricAuthenticator
+import com.daykit.core.security.BiometricUnlockManager
 import com.daykit.core.security.CredentialKind
 import com.daykit.core.security.CredentialRepository
+import com.daykit.core.security.HideOverlayWindows
 import com.daykit.core.security.errorMessageOrNull
 import com.daykit.core.session.AppLockSessionManager
 import com.daykit.feature.applock.domain.AntiTheftProtection
@@ -69,6 +74,15 @@ class LockActivity : FragmentActivity() {
     private val container
         get() = (application as DayKitApplication).container
 
+    private var screenOffReceiverRegistered = false
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF) {
+                finish()
+            }
+        }
+    }
+
     private val lockedPackageName: String
         get() = intent.getStringExtra(EXTRA_PACKAGE_NAME).orEmpty()
 
@@ -82,7 +96,24 @@ class LockActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                screenOffReceiver,
+                IntentFilter(Intent.ACTION_SCREEN_OFF),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            screenOffReceiverRegistered = true
+        }
         render()
+    }
+
+    override fun onDestroy() {
+        if (screenOffReceiverRegistered) {
+            runCatching { unregisterReceiver(screenOffReceiver) }
+            screenOffReceiverRegistered = false
+        }
+        super.onDestroy()
     }
 
     /**
@@ -122,13 +153,21 @@ class LockActivity : FragmentActivity() {
                     onExpired = { finish() },
                 )
             } else {
+                HideOverlayWindows()
                 LockChallengeScreen(
                     activity = this,
                     packageName = lockedPackageName,
                     appLabel = resolveLabel(lockedPackageName),
                     appIcon = resolveIcon(lockedPackageName),
                     credentialRepository = container.credentialRepository,
-                    settings = container.secureSettingRepository,
+                    biometricUnlockManager = container.biometricUnlockManager,
+                    readBiometricEnabled = {
+                        runCatching {
+                            withContext(Dispatchers.IO) {
+                                container.secureSettingRepository.getBoolean(SecureSettingRepository.KEY_BIOMETRIC_ENABLED)
+                            }
+                        }.getOrNull() ?: container.settingFlagCache.get(SecureSettingRepository.KEY_BIOMETRIC_ENABLED)
+                    },
                     // Forgot-PIN escape for anti-theft only: without it a forgotten PIN
                     // would leave the owner unable to reach Settings or uninstall DayKit.
                     onTurnOffAntiTheft = if (
@@ -136,7 +175,9 @@ class LockActivity : FragmentActivity() {
                         AntiTheftProtection.isActive(this)
                     ) {
                         {
-                            AntiTheftProtection.disable(applicationContext, container.appLockRepository)
+                            withContext(Dispatchers.IO) {
+                                AntiTheftProtection.disable(applicationContext, container.appLockRepository)
+                            }
                             Toast.makeText(this, "Anti-theft protection turned off", Toast.LENGTH_LONG).show()
                             AppLockSessionManager.allow(lockedPackageName)
                             finish()
@@ -147,18 +188,20 @@ class LockActivity : FragmentActivity() {
                     onUnlocked = {
                         // Belt-and-suspenders: never let a PIN grant open an app
                         // held by a manual block, a scheduled session, or a daily usage limit.
-                        val sessionBlocked = container.focusScheduleCache
-                            .activeWindows()
-                            .containsKey(lockedPackageName)
-                        val limitMinutes = container.focusAppLimitCache.getEnabledLimits()[lockedPackageName]
-                        val limitBlocked = limitMinutes != null &&
-                            com.daykit.feature.focus.data.FocusUsageTracker.queryTodayUsageStats(applicationContext)[lockedPackageName]?.let {
-                                it >= limitMinutes * 60_000L
-                            } == true
-                        if (!sessionBlocked &&
-                            !limitBlocked &&
-                            container.focusRepository.focusBlockUntil(lockedPackageName) == null
-                        ) {
+                        val allow = withContext(Dispatchers.IO) {
+                            val sessionBlocked = container.focusScheduleCache
+                                .activeWindows()
+                                .containsKey(lockedPackageName)
+                            val limitMinutes = container.focusAppLimitCache.getEnabledLimits()[lockedPackageName]
+                            val limitBlocked = limitMinutes != null &&
+                                com.daykit.feature.focus.data.FocusUsageTracker
+                                    .queryTodayUsageStats(applicationContext)[lockedPackageName]?.let {
+                                        it >= limitMinutes * 60_000L
+                                    } == true
+                            val manualBlocked = container.focusBlockStore.lockUntil(lockedPackageName) != null
+                            !sessionBlocked && !limitBlocked && !manualBlocked
+                        }
+                        if (allow) {
                             AppLockSessionManager.allow(lockedPackageName)
                         }
                         finish()
@@ -204,10 +247,11 @@ private fun LockChallengeScreen(
     packageName: String,
     appLabel: String,
     appIcon: Drawable?,
-    credentialRepository: com.daykit.core.security.CredentialRepository,
-    settings: SecureSettingRepository,
+    credentialRepository: CredentialRepository,
+    biometricUnlockManager: BiometricUnlockManager,
+    readBiometricEnabled: suspend () -> Boolean?,
     onTurnOffAntiTheft: (suspend () -> Unit)?,
-    onUnlocked: () -> Unit,
+    onUnlocked: suspend () -> Unit,
 ) {
     // Swallow back — the locked app must not be reachable without unlocking.
     BackHandler(enabled = true) {}
@@ -219,6 +263,7 @@ private fun LockChallengeScreen(
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var biometricEnabled by remember { mutableStateOf(false) }
+    var verifying by remember { mutableStateOf(false) }
 
     val iconPainter: Painter? = remember(appIcon) {
         appIcon?.let { BitmapPainter(it.toBitmap().asImageBitmap()) }
@@ -226,16 +271,41 @@ private fun LockChallengeScreen(
 
     fun tryBiometric(enabled: Boolean = biometricEnabled) {
         if (!enabled || !biometricAuthenticator.canAuthenticate()) return
+        val lockout = credentialRepository.lockoutRemainingMillis()
+        if (lockout > 0L) {
+            error = com.daykit.core.security.PinVerifyResult.LockedOut(lockout).errorMessageOrNull(credentialKind)
+            return
+        }
+        val cipher = biometricUnlockManager.unlockCipher()
+        if (cipher == null) {
+            val credLabel = if (credentialKind == com.daykit.core.security.CredentialKind.Password) "password" else "PIN"
+            error = "Biometric unlock needs to be re-enabled in DayKit Settings. Use your $credLabel."
+            biometricEnabled = false
+            return
+        }
         biometricAuthenticator.authenticate(
+            cipher = cipher,
             title = "Unlock $appLabel",
             subtitle = "DayKit App Lock",
-            onSuccess = onUnlocked,
+            onSuccess = { authenticatedCipher ->
+                scope.launch {
+                    val ok = withContext(Dispatchers.Default) {
+                        biometricUnlockManager.verifyAuthenticatedCipher(authenticatedCipher)
+                    }
+                    if (ok) {
+                        onUnlocked()
+                    } else {
+                        val credLabel = if (credentialKind == com.daykit.core.security.CredentialKind.Password) "password" else "PIN"
+                        error = "Biometric verification failed. Use your $credLabel."
+                    }
+                }
+            },
             onError = { error = it },
         )
     }
 
     LaunchedEffect(Unit) {
-        val enabled = settings.getBoolean(SecureSettingRepository.KEY_BIOMETRIC_ENABLED) == true
+        val enabled = readBiometricEnabled() == true && biometricUnlockManager.isEnrolled()
         biometricEnabled = enabled
         if (enabled) {
             tryBiometric(enabled)
@@ -258,21 +328,27 @@ private fun LockChallengeScreen(
     }
 
     fun submit() {
+        if (verifying) return
         val complete = when (credentialKind) {
             CredentialKind.Pin -> pin.length >= pinLength
             CredentialKind.Password -> pin.isNotEmpty()
         }
         if (!complete) return
+        verifying = true
         scope.launch {
-            val candidate = pin
-            val result = withContext(Dispatchers.Default) {
-                credentialRepository.verify(candidate.toCharArray())
-            }
-            if (result is com.daykit.core.security.PinVerifyResult.Success) {
-                onUnlocked()
-            } else {
-                error = result.errorMessageOrNull(credentialKind)
-                pin = ""
+            try {
+                val candidate = pin
+                val result = withContext(Dispatchers.Default) {
+                    credentialRepository.verify(candidate.toCharArray())
+                }
+                if (result is com.daykit.core.security.PinVerifyResult.Success) {
+                    onUnlocked()
+                } else {
+                    error = result.errorMessageOrNull(credentialKind)
+                    pin = ""
+                }
+            } finally {
+                verifying = false
             }
         }
     }

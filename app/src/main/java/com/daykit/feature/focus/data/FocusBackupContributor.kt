@@ -125,17 +125,22 @@ class FocusBackupContributor(
                 val groupId = row.optString("groupId")
                 if (scheduleId.isEmpty() || groupId.isEmpty()) continue
                 val now = System.currentTimeMillis()
+                val startHour = row.optInt("startHour", 9).coerceIn(0, 23)
+                val startMinute = row.optInt("startMinute", 0).coerceIn(0, 59)
+                val endHour = row.optInt("endHour", 11).coerceIn(0, 23)
+                val endMinute = row.optInt("endMinute", 0).coerceIn(0, 59)
+                val daysMask = row.optInt("daysMask", 0) and 0x7F
                 scheduleDao.upsertSchedule(
                     FocusScheduleEntity(
                         id = scheduleDao.getSchedule(scheduleId)?.id ?: 0,
                         scheduleId = scheduleId,
                         groupId = groupId,
                         label = row.optString("label", ""),
-                        startHour = row.optInt("startHour", 9),
-                        startMinute = row.optInt("startMinute", 0),
-                        endHour = row.optInt("endHour", 11),
-                        endMinute = row.optInt("endMinute", 0),
-                        daysMask = row.optInt("daysMask", 0),
+                        startHour = startHour,
+                        startMinute = startMinute,
+                        endHour = endHour,
+                        endMinute = endMinute,
+                        daysMask = daysMask,
                         strict = row.optBoolean("strict", false),
                         enabled = row.optBoolean("enabled", true),
                         createdAtMillis = row.optLong("createdAtMillis", now),
@@ -172,11 +177,12 @@ class FocusBackupContributor(
                     if (packageName.isEmpty()) continue
                     val now = System.currentTimeMillis()
                     val existing = appLimitDao.getAppLimit(packageName)
+                    val dailyLimitMinutes = row.optInt("dailyLimitMinutes", 30).coerceIn(1, 1440)
                     appLimitDao.upsertAppLimit(
                         FocusAppLimitEntity(
                             id = existing?.id ?: 0L,
                             packageName = packageName,
-                            dailyLimitMinutes = row.optInt("dailyLimitMinutes", 30),
+                            dailyLimitMinutes = dailyLimitMinutes,
                             enabled = row.optBoolean("enabled", true),
                             createdAtMillis = row.optLong("createdAtMillis", now),
                             updatedAtMillis = row.optLong("updatedAtMillis", now),

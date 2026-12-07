@@ -61,7 +61,12 @@ class BackupPasswordStore(
 
     /** Moves a legacy Keystore-only copy under the MSK. Call only while unlocked. */
     suspend fun migrateLegacy() {
-        if (dao.get(SecureSettingRepository.KEY_BACKUP_PASSWORD) != null) get()
+        if (dao.get(SecureSettingRepository.KEY_BACKUP_PASSWORD) == null) return
+        if (dao.get(KEY) != null) {
+            dao.delete(SecureSettingRepository.KEY_BACKUP_PASSWORD)
+        } else {
+            get()
+        }
     }
 
     private suspend fun put(password: String) {

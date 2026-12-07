@@ -1,6 +1,8 @@
 package com.daykit.core.security
 
 import android.content.Context
+import android.os.SystemClock
+import android.provider.Settings
 import android.util.Base64
 import androidx.core.content.edit
 import java.security.MessageDigest
@@ -29,10 +31,13 @@ class CredentialRepository(
     private val passwordHasher: PasswordHasher,
     private val hardwareBinding: PinHardwareBinding,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val monotonicClock: () -> Long = { runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L) },
     // Overridable only so instrumented tests never touch the real credential.
     prefsName: String = PREFS_NAME,
 ) {
+    private val appContext = context.applicationContext
     private val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+    private val verifyLock = Any()
 
     fun hasCredential(): Boolean {
         return prefs.contains(KEY_SALT) && prefs.contains(KEY_HASH)
@@ -44,21 +49,32 @@ class CredentialRepository(
             ?.let { stored -> CredentialKind.entries.firstOrNull { it.name == stored } }
             ?: CredentialKind.Pin
 
+    /**
+     * True when the stored credential is hardware-bound (v2) yet its hardware HMAC key
+     * is missing from Android Keystore — meaning no PIN can ever verify without a reset.
+     */
+    fun isHardwareKeyMissing(): Boolean =
+        hasCredential() && hashVersion() >= HASH_VERSION_HARDWARE && !hardwareBinding.hasKey()
+
     fun saveCredential(secret: CharArray, kind: CredentialKind = credentialKind()) {
-        try {
-            val salt = passwordHasher.newSalt()
-            val (version, hash) = hashForStorage(secret, salt)
-            prefs.edit(commit = true) {
-                putString(KEY_SALT, salt.encodeBase64())
-                putString(KEY_HASH, hash.encodeBase64())
-                putInt(KEY_HASH_VERSION, version)
-                putInt(KEY_PIN_LENGTH, secret.size)
-                putString(KEY_KIND, kind.name)
-                remove(KEY_FAILED_ATTEMPTS)
-                remove(KEY_LOCKED_UNTIL)
+        synchronized(verifyLock) {
+            try {
+                val salt = passwordHasher.newSalt()
+                val (version, hash) = hashForStorage(secret, salt)
+                prefs.edit(commit = true) {
+                    putString(KEY_SALT, salt.encodeBase64())
+                    putString(KEY_HASH, hash.encodeBase64())
+                    putInt(KEY_HASH_VERSION, version)
+                    putInt(KEY_PIN_LENGTH, secret.size)
+                    putString(KEY_KIND, kind.name)
+                    remove(KEY_FAILED_ATTEMPTS)
+                    remove(KEY_LOCKED_UNTIL)
+                    remove(KEY_LOCKED_ELAPSED_UNTIL)
+                    remove(KEY_LOCKED_BOOT_COUNT)
+                }
+            } finally {
+                secret.fill(' ')
             }
-        } finally {
-            secret.fill(' ')
         }
     }
 
@@ -69,12 +85,12 @@ class CredentialRepository(
      * surface is protected automatically and no screen can bypass it — including
      * ones that auto-submit on each keystroke.
      */
-    fun verify(secret: CharArray): PinVerifyResult {
+    fun verify(secret: CharArray): PinVerifyResult = synchronized(verifyLock) {
         return try {
             val now = clock()
-            val lockedUntil = prefs.getLong(KEY_LOCKED_UNTIL, 0L)
-            if (now < lockedUntil) {
-                return PinVerifyResult.LockedOut(lockedUntil - now)
+            val remaining = currentLockoutRemainingMillis(now)
+            if (remaining > 0L) {
+                return PinVerifyResult.LockedOut(remaining)
             }
 
             val salt = prefs.getString(KEY_SALT, null)?.decodeBase64()
@@ -87,9 +103,11 @@ class CredentialRepository(
                     // saveCredential wipes its argument, so hand it a copy.
                     runCatching { saveCredential(secret.copyOf(), credentialKind()) }
                 }
-                prefs.edit {
+                prefs.edit(commit = true) {
                     remove(KEY_FAILED_ATTEMPTS)
                     remove(KEY_LOCKED_UNTIL)
+                    remove(KEY_LOCKED_ELAPSED_UNTIL)
+                    remove(KEY_LOCKED_BOOT_COUNT)
                 }
                 PinVerifyResult.Success
             } else {
@@ -108,10 +126,29 @@ class CredentialRepository(
     fun pinLength(): Int = prefs.getInt(KEY_PIN_LENGTH, MIN_PIN_LENGTH)
 
     /** Remaining lockout in millis, or 0 if not currently locked out. */
-    fun lockoutRemainingMillis(): Long {
-        val remaining = prefs.getLong(KEY_LOCKED_UNTIL, 0L) - clock()
-        return remaining.coerceAtLeast(0L)
+    fun lockoutRemainingMillis(): Long = currentLockoutRemainingMillis(clock())
+
+    /**
+     * Uses monotonic `elapsedRealtime` (when on the same boot) so advancing the wall clock
+     * cannot bypass brute-force lockout, and clamps wall-clock remaining time to
+     * [MAX_LOCKOUT_MILLIS] so rewinding the clock cannot trap the user indefinitely.
+     */
+    private fun currentLockoutRemainingMillis(nowWall: Long): Long {
+        val boot = currentBootCount()
+        val storedBoot = prefs.getInt(KEY_LOCKED_BOOT_COUNT, -1)
+        val elapsedUntil = prefs.getLong(KEY_LOCKED_ELAPSED_UNTIL, 0L)
+        val monoNow = monotonicClock()
+        if (boot >= 0 && storedBoot == boot && elapsedUntil > 0L && monoNow > 0L) {
+            return (elapsedUntil - monoNow).coerceIn(0L, MAX_LOCKOUT_MILLIS)
+        }
+        val wallUntil = prefs.getLong(KEY_LOCKED_UNTIL, 0L)
+        if (wallUntil <= nowWall) return 0L
+        return (wallUntil - nowWall).coerceAtMost(MAX_LOCKOUT_MILLIS)
     }
+
+    private fun currentBootCount(): Int = runCatching {
+        Settings.Global.getInt(appContext.contentResolver, Settings.Global.BOOT_COUNT, -1)
+    }.getOrDefault(-1)
 
     /**
      * The verifier is Argon2id bound to this device by [PinHardwareBinding], so
@@ -156,11 +193,17 @@ class CredentialRepository(
         val attempts = prefs.getInt(KEY_FAILED_ATTEMPTS, 0) + 1
         val lockMillis = lockoutForAttempts(attempts)
         val log = (listOf(now) + failedAttemptLog()).take(MAX_FAILED_LOG_ENTRIES)
-        prefs.edit {
+        val monoNow = monotonicClock()
+        val boot = currentBootCount()
+        prefs.edit(commit = true) {
             putString(KEY_FAILED_LOG, log.joinToString(","))
             putInt(KEY_FAILED_ATTEMPTS, attempts)
             if (lockMillis > 0L) {
                 putLong(KEY_LOCKED_UNTIL, now + lockMillis)
+                if (monoNow > 0L && boot >= 0) {
+                    putLong(KEY_LOCKED_ELAPSED_UNTIL, monoNow + lockMillis)
+                    putInt(KEY_LOCKED_BOOT_COUNT, boot)
+                }
             }
         }
         return if (lockMillis > 0L) {
@@ -185,7 +228,7 @@ class CredentialRepository(
 
     /** Erases the stored PIN and its lockout state. Part of a full data reset. */
     fun clear() {
-        prefs.edit { clear() }
+        prefs.edit(commit = true) { clear() }
     }
 
     private fun ByteArray.encodeBase64(): String = Base64.encodeToString(this, Base64.NO_WRAP)
@@ -227,6 +270,8 @@ class CredentialRepository(
         private const val KEY_KIND = "credential_kind"
         private const val KEY_FAILED_ATTEMPTS = "failed_attempts"
         private const val KEY_LOCKED_UNTIL = "locked_until_millis"
+        private const val KEY_LOCKED_ELAPSED_UNTIL = "locked_elapsed_until_millis"
+        private const val KEY_LOCKED_BOOT_COUNT = "locked_boot_count"
         private const val KEY_FAILED_LOG = "failed_attempt_log"
         private const val MAX_FAILED_LOG_ENTRIES = 20
 

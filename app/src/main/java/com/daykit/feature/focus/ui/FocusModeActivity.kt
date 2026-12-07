@@ -14,6 +14,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -84,6 +85,9 @@ import com.daykit.feature.focus.data.FocusModeSnapshot
 import com.daykit.feature.focus.data.FocusModeStore
 import com.daykit.feature.focus.service.FocusNotifier
 import com.daykit.feature.widget.updateDayflowWidgets
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -167,6 +171,7 @@ class FocusModeActivity : FragmentActivity() {
         var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
         var installedApps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
         var overlay by remember { mutableStateOf<MinimalOverlayState>(MinimalOverlayState.None) }
+        var lastActiveSnapshot by remember { mutableStateOf<FocusModeSnapshot?>(null) }
 
         LaunchedEffect(Unit) {
             installedApps = container.installedAppProvider.loadLaunchableApps()
@@ -185,19 +190,23 @@ class FocusModeActivity : FragmentActivity() {
                 val now = System.currentTimeMillis()
                 nowMillis = now
                 val current = container.focusModeStore.snapshot()
+                if (current.active) {
+                    lastActiveSnapshot = current
+                }
                 if (current.isExpired(now) && overlay !is MinimalOverlayState.SessionCompleted) {
                     val minutes = (current.durationMillis / 60_000L).coerceAtLeast(1L)
                     val label = current.label
                     val sid = current.sessionId
                     container.focusModeStore.stop()
-                    scope.launch {
+                    val appContext = context.applicationContext
+                    completionScope.launch {
                         runCatching {
                             container.dayflowRepository.completeSessionById(sid, current.endAtMillis)
-                            updateDayflowWidgets(context)
+                            updateDayflowWidgets(appContext)
                         }
                     }
                     FocusNotifier.notifySessionCompleted(
-                        context = context,
+                        context = appContext,
                         sessionId = sid,
                         minutes = minutes,
                         minimalMode = true,
@@ -205,8 +214,16 @@ class FocusModeActivity : FragmentActivity() {
                     )
                     overlay = MinimalOverlayState.SessionCompleted(minutesFocused = minutes, label = label)
                 } else if (!current.active && overlay !is MinimalOverlayState.SessionCompleted) {
-                    onClose()
-                    break
+                    // If AppMonitorService beat us to stopping an expired timed session, still
+                    // show the completion card instead of silently closing the screen.
+                    val prior = lastActiveSnapshot
+                    if (prior != null && prior.durationMillis > 0L && now >= prior.endAtMillis - 2_000L) {
+                        val minutes = (prior.durationMillis / 60_000L).coerceAtLeast(1L)
+                        overlay = MinimalOverlayState.SessionCompleted(minutesFocused = minutes, label = prior.label)
+                    } else {
+                        onClose()
+                        break
+                    }
                 }
                 delay(1_000L)
             }
@@ -493,15 +510,16 @@ class FocusModeActivity : FragmentActivity() {
                             val label = snapshot.label
                             val wasOpenEnded = snapshot.isOpenEnded
                             container.focusModeStore.stop()
-                            scope.launch {
+                            val appContext = context.applicationContext
+                            completionScope.launch {
                                 runCatching {
                                     container.dayflowRepository.stop(markOpenEndedCompleted = wasOpenEnded)
-                                    updateDayflowWidgets(context)
+                                    updateDayflowWidgets(appContext)
                                 }
                             }
                             if (wasOpenEnded && elapsedMin >= 1L) {
                                 FocusNotifier.notifySessionCompleted(
-                                    context = context,
+                                    context = appContext,
                                     sessionId = sid,
                                     minutes = elapsedMin,
                                     minimalMode = true,
@@ -527,6 +545,8 @@ class FocusModeActivity : FragmentActivity() {
 
     companion object {
         private const val EXTRA_BLOCKED_APP_LABEL = "blocked_app_label"
+        // Process-scoped IO scope so finish() never cancels persisting session stop/completion.
+        private val completionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         fun intent(context: Context, blockedAppLabel: String? = null): Intent =
             Intent(context, FocusModeActivity::class.java).apply {
@@ -651,6 +671,11 @@ private fun PostUnlockChoiceOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(OledBlack.copy(alpha = 0.94f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            )
             .padding(Spacing.xl),
         contentAlignment = Alignment.Center,
     ) {
@@ -762,6 +787,11 @@ private fun SessionCompletedOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(OledBlack.copy(alpha = 0.96f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            )
             .padding(Spacing.xl),
         contentAlignment = Alignment.Center,
     ) {

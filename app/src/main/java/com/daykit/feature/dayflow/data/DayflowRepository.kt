@@ -439,7 +439,41 @@ class DayflowRepository(private val dao: DayflowDao) {
     suspend fun exportActivityLogs() = dao.getAllActivityLogs()
 
     suspend fun importDay(day: DayflowDayEntity) = dao.upsertDay(day)
-    suspend fun importSession(session: PomodoroSessionEntity) = dao.upsertSession(session)
+    suspend fun importSession(session: PomodoroSessionEntity) = mutex.withLock {
+        val now = System.currentTimeMillis()
+        val isActive = session.state == "running" || session.state == "paused"
+        val normalized = when {
+            !isActive -> session
+            session.state == "running" && session.durationMillis > 0L && now >= session.endAtMillis -> {
+                session.copy(
+                    state = "completed",
+                    remainingMillis = 0L,
+                    finishedAtMillis = session.endAtMillis,
+                )
+            }
+            // Minimal Focus sessions depend on live FocusModeStore/AppMonitorService state; never leave them stranded on restore.
+            session.minimalMode -> {
+                session.copy(
+                    state = "stopped",
+                    finishedAtMillis = now,
+                )
+            }
+            else -> {
+                val existingActive = normalize(dao.getActiveSession())
+                if (existingActive != null && existingActive.id != session.id) {
+                    if (existingActive.startedAtMillis >= session.startedAtMillis) {
+                        session.copy(state = "stopped", finishedAtMillis = now)
+                    } else {
+                        dao.upsertSession(existingActive.copy(state = "stopped", finishedAtMillis = now))
+                        session
+                    }
+                } else {
+                    session
+                }
+            }
+        }
+        dao.upsertSession(normalized)
+    }
     suspend fun importPlanItem(item: DayflowPlanItemEntity) = dao.upsertPlanItem(item)
     suspend fun importActivity(activity: DayflowActivityEntity) = dao.upsertActivity(activity)
     suspend fun importActivityLog(log: DayflowActivityLogEntity) = dao.upsertActivityLog(log)

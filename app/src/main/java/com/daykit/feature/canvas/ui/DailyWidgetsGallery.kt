@@ -3,18 +3,16 @@ package com.daykit.feature.canvas.ui
 import android.Manifest
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
+import android.graphics.Bitmap
 import android.graphics.RectF
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -60,18 +59,27 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.daykit.core.designsystem.LocalReduceMotion
 import com.daykit.core.designsystem.Spacing
+import com.daykit.core.designsystem.components.AppBottomSheet
 import com.daykit.core.designsystem.components.AppCard
 import com.daykit.core.designsystem.components.FilterChipButton
 import com.daykit.core.designsystem.components.PrimaryButton
 import com.daykit.core.designsystem.extendedColors
+import com.daykit.core.designsystem.isAppInDarkTheme
+import com.daykit.feature.dailywidgets.AgendaState
+import com.daykit.feature.dailywidgets.BatteryState
 import com.daykit.feature.dailywidgets.DailyWidgetDataProvider
 import com.daykit.feature.dailywidgets.DailyWidgetRenderer
 import com.daykit.feature.dailywidgets.DailyWidgetStyle
 import com.daykit.feature.dailywidgets.DailyWidgetType
 import com.daykit.feature.dailywidgets.DeviceStepCounter
-import com.daykit.feature.weather.WeatherIcons
+import com.daykit.feature.dailywidgets.SolarArcState
+import com.daykit.feature.dailywidgets.StepsChartState
+import com.daykit.feature.weather.WeatherCloudPuffCache
+import com.daykit.feature.weather.WeatherGlassRenderer
 import com.daykit.feature.weather.WeatherPrefs
+import com.daykit.feature.weather.WeatherSnapshot
 import com.daykit.feature.widget.BaseDailyCanvasWidgetProvider
 import com.daykit.feature.widget.StepsChartWidgetProvider
 import kotlinx.coroutines.delay
@@ -86,6 +94,7 @@ private enum class DailyFilter(val label: String) {
  * Multi-widget gallery under Canvas -> Daily Widgets.
  * Displays all Liquid Glass and Solid daily widgets with live previews and one-tap Home Screen pinning.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DailyWidgetsGallery(
     refreshTrigger: Int,
@@ -94,14 +103,22 @@ fun DailyWidgetsGallery(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val isDark = isSystemInDarkTheme()
+    val isDark = isAppInDarkTheme()
     var filter by rememberSaveable { mutableStateOf(DailyFilter.ALL) }
-    var expandWeatherStudio by rememberSaveable { mutableStateOf(false) }
+    var showWeatherStudioSheet by rememberSaveable { mutableStateOf(false) }
+    var weatherRefreshTick by remember { mutableIntStateOf(0) }
     var solarWidePreview by rememberSaveable { mutableStateOf(false) }
     var hasStepPermission by remember { mutableStateOf(DeviceStepCounter.hasPermission(context)) }
     val hasStepSensor = remember { DeviceStepCounter.isSensorAvailable(context) }
     var stepTick by remember { mutableIntStateOf(0) }
     var sessionRunning by remember { mutableStateOf(DeviceStepCounter.isRunning(context)) }
+
+    var cloudPuffs by remember { mutableStateOf<List<Bitmap>?>(WeatherCloudPuffCache.getOrNull()) }
+    LaunchedEffect(Unit) {
+        if (cloudPuffs == null) {
+            cloudPuffs = WeatherCloudPuffCache.warmUp()
+        }
+    }
 
     val startOrStopRun: () -> Unit = {
         if (DeviceStepCounter.isRunning(context)) {
@@ -112,6 +129,8 @@ fun DailyWidgetsGallery(
                 StepsChartWidgetProvider.refreshAll(context)
                 if (saved != null) {
                     onShowMessage("Saved run: ${saved.steps} steps")
+                } else {
+                    onShowMessage("Run discarded (0 steps)")
                 }
             }
         } else {
@@ -149,12 +168,14 @@ fun DailyWidgetsGallery(
         }
     }
 
-    // Live 1-second ticker for clock & solar previews
-    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    // Align gallery refresh to minute boundaries instead of recomposing every second
+    var minuteNowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
-            nowMillis = System.currentTimeMillis()
-            delay(1000L)
+            val now = System.currentTimeMillis()
+            minuteNowMillis = now
+            val waitMs = (60_000L - (now % 60_000L) + 120L).coerceIn(500L, 60_500L)
+            delay(waitMs)
         }
     }
 
@@ -175,17 +196,24 @@ fun DailyWidgetsGallery(
         }
     }
 
-    val solarState = remember(refreshTrigger, nowMillis / 60_000L) {
-        DailyWidgetDataProvider.loadSolarArcState(context, nowMillis)
+    val weatherSnap = remember(refreshTrigger, weatherRefreshTick) { WeatherPrefs.loadSnapshot(context) }
+    val useFahrenheit = remember(refreshTrigger, weatherRefreshTick) { WeatherPrefs.useFahrenheit(context) }
+    val weatherRenderer = remember { WeatherGlassRenderer() }
+
+    val solarState = remember(refreshTrigger, weatherRefreshTick, minuteNowMillis) {
+        DailyWidgetDataProvider.loadSolarArcState(context, minuteNowMillis)
     }
-    val stepsState = remember(refreshTrigger, stepTick, nowMillis / 60_000L) {
-        DailyWidgetDataProvider.loadStepsState(context, nowMillis)
+    val stepsState = remember(refreshTrigger, stepTick, minuteNowMillis) {
+        DailyWidgetDataProvider.loadStepsState(context, minuteNowMillis)
     }
-    val batteryState = remember(refreshTrigger, nowMillis / 30_000L) {
+    val batteryState = remember(refreshTrigger, minuteNowMillis) {
         DailyWidgetDataProvider.loadBatteryState(context)
     }
-    val agendaState = remember(refreshTrigger, nowMillis / 60_000L) {
-        DailyWidgetDataProvider.loadAgendaState(nowMillis)
+    var agendaState by remember {
+        mutableStateOf(DailyWidgetDataProvider.loadAgendaState(context, minuteNowMillis))
+    }
+    LaunchedEffect(refreshTrigger, minuteNowMillis) {
+        agendaState = DailyWidgetDataProvider.loadAgendaStateAsync(context, minuteNowMillis)
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -237,17 +265,17 @@ fun DailyWidgetsGallery(
                                     modifier = Modifier
                                         .clip(CircleShape)
                                         .background(MaterialTheme.extendedColors.inputField)
-                                        .clickable { expandWeatherStudio = !expandWeatherStudio }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        .clickable { showWeatherStudioSheet = true }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp),
                                 ) {
                                     Icon(
                                         Icons.Rounded.Tune,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(14.dp),
+                                        modifier = Modifier.size(15.dp),
                                     )
                                     Text(
-                                        text = if (expandWeatherStudio) "Done" else "Tune",
+                                        text = "Tune",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary,
                                     )
@@ -255,45 +283,39 @@ fun DailyWidgetsGallery(
                             },
                         )
                         Spacer(Modifier.height(Spacing.sm))
-                        if (expandWeatherStudio) {
-                            Box(modifier = Modifier.height(520.dp)) {
-                                DailyWeatherWidgetShowcase(
-                                    pinnedCount = pinned,
-                                    onPin = { onPinProvider(providerClass) },
-                                    onShowMessage = onShowMessage,
-                                    modifier = Modifier.fillMaxSize(),
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(
+                                    Brush.verticalGradient(
+                                        if (weatherSnap.isNight(minuteNowMillis)) {
+                                            listOf(Color(0xFF0A1226), Color(0xFF050812))
+                                        } else {
+                                            listOf(Color(0xFF143154), Color(0xFF0B1626))
+                                        },
+                                    ),
                                 )
-                            }
-                        } else {
-                            val weatherSnap = remember(refreshTrigger) { WeatherPrefs.loadSnapshot(context) }
-                            val useF = remember(refreshTrigger) { WeatherPrefs.useFahrenheit(context) }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(22.dp))
-                                    .background(
-                                        Brush.verticalGradient(
-                                            0f to Color(0xFF102238),
-                                            1f to Color(0xFF0A121D),
-                                        ),
-                                    )
-                                    .clickable { expandWeatherStudio = true }
-                                    .padding(vertical = 18.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                CompactGlassWeatherCube(
-                                    snapshot = weatherSnap,
-                                    useFahrenheit = useF,
-                                    modifier = Modifier.size(188.dp),
-                                )
-                            }
-                            Spacer(Modifier.height(Spacing.md))
-                            DailyWidgetFooter(
-                                type = type,
-                                pinnedCount = pinned,
-                                onPin = { onPinProvider(providerClass) },
+                                .clickable { showWeatherStudioSheet = true }
+                                .padding(vertical = 18.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            StaticGlassWeatherPreview(
+                                snapshot = weatherSnap,
+                                useFahrenheit = useFahrenheit,
+                                puffs = cloudPuffs,
+                                renderer = weatherRenderer,
+                                nowMillis = minuteNowMillis,
+                                transparentOverWallpaper = false,
+                                modifier = Modifier.size(192.dp),
                             )
                         }
+                        Spacer(Modifier.height(Spacing.md))
+                        DailyWidgetFooter(
+                            type = type,
+                            pinnedCount = pinned,
+                            onPin = { onPinProvider(providerClass) },
+                        )
                     }
                 } else {
                     AppCard {
@@ -318,7 +340,7 @@ fun DailyWidgetsGallery(
                                                         if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
                                                     )
                                                     .clickable { solarWidePreview = isWide }
-                                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                                    .padding(horizontal = 10.dp, vertical = 5.dp),
                                             ) {
                                                 Text(
                                                     text = label,
@@ -340,7 +362,6 @@ fun DailyWidgetsGallery(
 
                         Spacer(Modifier.height(Spacing.sm))
 
-                        // Showcase stage backdrop tailored to Liquid Glass vs Solid widgets
                         val stageBrush = when (type) {
                             DailyWidgetType.SOLAR_ARC -> if (solarState.isDaytime) {
                                 Brush.verticalGradient(
@@ -402,13 +423,14 @@ fun DailyWidgetsGallery(
                                                 val h = size.height.toFloat().coerceAtLeast(1f)
                                                 val nx = offset.x / w
                                                 val ny = offset.y / h
-                                                // Top-right circular Play/Stop icon hit zone
                                                 if (nx >= 0.76f && ny <= 0.36f) {
                                                     if (!hasStepSensor) {
                                                         onShowMessage("No step counter sensor on this device")
                                                     } else if (!DeviceStepCounter.hasPermission(context) &&
                                                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                                                     ) {
+                                                        (context.applicationContext as? com.daykit.DayKitApplication)
+                                                            ?.container?.sensitiveKeyManager?.expectingActivityResult = true
                                                         stepPermissionLauncher.launch(
                                                             Manifest.permission.ACTIVITY_RECOGNITION,
                                                         )
@@ -416,7 +438,6 @@ fun DailyWidgetsGallery(
                                                         startOrStopRun()
                                                     }
                                                 } else if (ny >= 0.42f) {
-                                                    // 7 bar slots across the chart width
                                                     val chartNorm = ((nx - 0.045f) / 0.91f).coerceIn(0f, 0.999f)
                                                     val slotIdx = (chartNorm * DeviceStepCounter.VISIBLE_SLOTS).toInt()
                                                     DeviceStepCounter.selectBar(context, slotIdx)
@@ -431,7 +452,7 @@ fun DailyWidgetsGallery(
                                 )
                             DailyWidgetLivePreview(
                                 type = type,
-                                nowMillis = nowMillis,
+                                nowMillis = minuteNowMillis,
                                 solarState = solarState,
                                 stepsState = stepsState,
                                 batteryState = batteryState,
@@ -443,7 +464,6 @@ fun DailyWidgetsGallery(
 
                         Spacer(Modifier.height(Spacing.md))
 
-                        // Footer: pinned status + Add to Home
                         DailyWidgetFooter(
                             type = type,
                             pinnedCount = pinned,
@@ -452,6 +472,49 @@ fun DailyWidgetsGallery(
                     }
                 }
             }
+        }
+    }
+
+    if (showWeatherStudioSheet) {
+        val weatherPinned = pinnedCounts[DailyWidgetType.GLASS_WEATHER] ?: 0
+        val weatherProvider = BaseDailyCanvasWidgetProvider.providerClassFor(DailyWidgetType.GLASS_WEATHER)
+        AppBottomSheet(
+            onDismissRequest = {
+                showWeatherStudioSheet = false
+                weatherRefreshTick++
+            },
+        ) {
+            DailyWeatherWidgetShowcase(
+                pinnedCount = weatherPinned,
+                onPin = { onPinProvider(weatherProvider) },
+                onShowMessage = onShowMessage,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun StaticGlassWeatherPreview(
+    snapshot: WeatherSnapshot,
+    useFahrenheit: Boolean,
+    puffs: List<Bitmap>?,
+    renderer: WeatherGlassRenderer,
+    nowMillis: Long,
+    transparentOverWallpaper: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val rect = RectF(0f, 0f, size.width, size.height)
+        drawIntoCanvas { c ->
+            renderer.drawStaticCube(
+                canvas = c.nativeCanvas,
+                rect = rect,
+                snapshot = snapshot,
+                useFahrenheit = useFahrenheit,
+                transparentOverWallpaper = transparentOverWallpaper,
+                puffs = puffs,
+                nowMillis = nowMillis,
+            )
         }
     }
 }
@@ -517,14 +580,26 @@ private fun DailyWidgetHeader(
 fun DailyWidgetLivePreview(
     type: DailyWidgetType,
     nowMillis: Long,
-    solarState: com.daykit.feature.dailywidgets.SolarArcState,
-    stepsState: com.daykit.feature.dailywidgets.StepsChartState,
-    batteryState: com.daykit.feature.dailywidgets.BatteryState,
-    agendaState: com.daykit.feature.dailywidgets.AgendaState,
+    solarState: SolarArcState,
+    stepsState: StepsChartState,
+    batteryState: BatteryState,
+    agendaState: AgendaState,
     darkSurface: Boolean,
     overWallpaperBlur: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val reduceMotion = LocalReduceMotion.current
+    var clockMillis by remember(nowMillis) { mutableLongStateOf(nowMillis) }
+    // Isolate 1-second colon pulse strictly to LIQUID_GLASS_CLOCK so sibling cards don't recompose
+    if (type == DailyWidgetType.LIQUID_GLASS_CLOCK && !reduceMotion) {
+        LaunchedEffect(Unit) {
+            while (true) {
+                clockMillis = System.currentTimeMillis()
+                delay(1000L)
+            }
+        }
+    }
+
     Canvas(modifier = modifier) {
         val rect = RectF(0f, 0f, size.width, size.height)
         drawIntoCanvas { c ->
@@ -535,7 +610,7 @@ fun DailyWidgetLivePreview(
                 DailyWidgetType.RADIAL_DIAL_CLOCK ->
                     DailyWidgetRenderer.drawRadialDialClock(nc, rect, nowMillis, overWallpaperBlur = overWallpaperBlur)
                 DailyWidgetType.LIQUID_GLASS_CLOCK ->
-                    DailyWidgetRenderer.drawLiquidGlassClock(nc, rect, nowMillis, overWallpaperBlur = overWallpaperBlur)
+                    DailyWidgetRenderer.drawLiquidGlassClock(nc, rect, clockMillis, overWallpaperBlur = overWallpaperBlur)
                 DailyWidgetType.STEPS_BAR_CHART ->
                     DailyWidgetRenderer.drawStepsBarChart(nc, rect, stepsState)
                 DailyWidgetType.BENTO_BATTERY ->
@@ -595,68 +670,5 @@ private fun DailyWidgetFooter(
             },
             onClick = onPin,
         )
-    }
-}
-
-@Composable
-private fun CompactGlassWeatherCube(
-    snapshot: com.daykit.feature.weather.WeatherSnapshot,
-    useFahrenheit: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val isNight = snapshot.isNight()
-    val shape = RoundedCornerShape(36.dp)
-    Box(
-        modifier = modifier
-            .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    if (isNight) {
-                        listOf(Color(0xFF1C263B), Color(0xFF131A29), Color(0xFF1D273A))
-                    } else {
-                        listOf(Color(0xFF3E9BFF), Color(0xFF2162A6), Color(0xFF284B70))
-                    },
-                ),
-            )
-            .border(1.25.dp, Color.White.copy(alpha = 0.55f), shape)
-            .padding(18.dp),
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Text(
-                text = snapshot.city,
-                color = Color.White.copy(alpha = 0.92f),
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-            )
-            Text(
-                text = "${snapshot.displayTemp(useFahrenheit)}${snapshot.unitSymbol(useFahrenheit)}",
-                color = Color.White,
-                style = MaterialTheme.typography.displaySmall,
-                maxLines = 1,
-            )
-            Spacer(Modifier.weight(1f))
-            Canvas(modifier = Modifier.size(28.dp)) {
-                drawIntoCanvas { c ->
-                    if (isNight) {
-                        WeatherIcons.drawMoon(c.nativeCanvas, size.width * 0.45f, size.height * 0.5f, size.minDimension)
-                    } else {
-                        WeatherIcons.drawSun(c.nativeCanvas, size.width * 0.45f, size.height * 0.5f, size.minDimension)
-                    }
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = snapshot.conditionLabel,
-                color = Color.White,
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-            )
-            Text(
-                text = "H:${snapshot.displayHigh(useFahrenheit)}°  L:${snapshot.displayLow(useFahrenheit)}°",
-                color = Color.White.copy(alpha = 0.84f),
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-            )
-        }
     }
 }

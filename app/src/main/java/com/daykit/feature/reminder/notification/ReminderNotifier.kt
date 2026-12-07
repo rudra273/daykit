@@ -22,7 +22,35 @@ import com.daykit.navigation.Routes
 object ReminderNotifier {
     const val CHANNEL_ID = "reminders"
 
-    fun show(context: Context, reminderId: String, title: String, occurrenceMillis: Long, alert: Boolean = true) {
+    suspend fun showAndRecord(
+        context: Context,
+        reminderId: String,
+        title: String,
+        occurrenceMillis: Long,
+        alert: Boolean = true,
+    ) {
+        val appContext = context.applicationContext
+        if (alert) {
+            DayKitNotificationCenter.recordNow(
+                context = appContext,
+                source = NotificationSource.Reminder,
+                title = title,
+                body = timeRemainingText(occurrenceMillis),
+                targetRoute = Routes.TOOL_REMINDERS,
+                dedupeKey = "reminder:$reminderId:$occurrenceMillis",
+            )
+        }
+        show(appContext, reminderId, title, occurrenceMillis, alert = alert, recordToCenter = false)
+    }
+
+    fun show(
+        context: Context,
+        reminderId: String,
+        title: String,
+        occurrenceMillis: Long,
+        alert: Boolean = true,
+        recordToCenter: Boolean = true,
+    ) {
         val appContext = context.applicationContext
         ensureChannel(appContext)
         if (
@@ -82,7 +110,7 @@ object ReminderNotifier {
         )
 
         val body = timeRemainingText(occurrenceMillis)
-        if (alert) {
+        if (alert && recordToCenter) {
             DayKitNotificationCenter.recordAsync(
                 context = appContext,
                 source = NotificationSource.Reminder,
@@ -92,8 +120,13 @@ object ReminderNotifier {
                 dedupeKey = "reminder:$reminderId:$occurrenceMillis",
             )
         }
+        val publicNotification = NotificationCompat.Builder(appContext, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_reminder)
+            .setContentTitle("DayKit")
+            .setContentText("Reminder due")
+            .build()
         val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_reminder)
             .setContentTitle(title)
             .setContentText(body)
             .setContentIntent(openPendingIntent)
@@ -101,7 +134,8 @@ object ReminderNotifier {
             // The user can choose a plain heads-up notification over the alarm page.
             .apply { if (alert && AppPreferences.reminderFullScreen) setFullScreenIntent(fullScreenPendingIntent, true) }
             .setSilent(!alert)
-
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotification)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setOngoing(true)
             .setAutoCancel(false)

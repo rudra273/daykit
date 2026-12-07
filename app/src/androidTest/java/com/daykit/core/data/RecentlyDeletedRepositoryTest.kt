@@ -5,7 +5,11 @@ import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.daykit.core.security.SessionValueCipher
+import com.daykit.feature.keystore.data.KeyDraft
+import com.daykit.feature.keystore.data.KeyField
+import com.daykit.feature.keystore.data.KeyFieldKind
 import com.daykit.feature.keystore.data.KeyStoreRepository
+import com.daykit.feature.keystore.data.KeyType
 import com.daykit.feature.notes.data.SecureNoteRepository
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -52,8 +56,8 @@ class RecentlyDeletedRepositoryTest {
 
     @Test
     fun purgeRemovesOnlyItemsPastTheRetentionWindow() = runBlocking {
-        keys.addEntry("old", "", "v1")
-        keys.addEntry("recent", "", "v2")
+        keys.addEntry(KeyDraft("old", "", KeyType.Simple, listOf(KeyField(KeyType.VALUE, "Value", KeyFieldKind.Secret, "v1"))))
+        keys.addEntry(KeyDraft("recent", "", KeyType.Simple, listOf(KeyField(KeyType.VALUE, "Value", KeyFieldKind.Secret, "v2"))))
         val all = keys.observeEntries().first()
         all.forEach { keys.deleteEntry(it.entryId) }
         val now = System.currentTimeMillis()

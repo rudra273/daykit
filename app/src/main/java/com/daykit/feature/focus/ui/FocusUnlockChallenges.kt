@@ -8,6 +8,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,6 +64,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -164,6 +167,12 @@ fun FocusUnlockChallengeOverlay(
         modifier = modifier
             .fillMaxSize()
             .background(UnlockCanvasBg.copy(alpha = 0.97f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            )
+            .statusBarsPadding()
             .padding(horizontal = Spacing.xl, vertical = Spacing.xl),
     ) {
         IconButton(
@@ -521,6 +530,22 @@ private fun BreatheSlideUnlock(
                         .semantics(mergeDescendants = true) {
                             role = Role.Button
                             contentDescription = "Press and hold for 4 seconds to prepare unlock"
+                            // Accessible alternative for TalkBack / Switch Access users who cannot hold.
+                            onClick(label = "Start 4-second mindful pause") {
+                                if (!holding && !breatheDone) {
+                                    holding = true
+                                    scope.launch {
+                                        val startNanos = withFrameNanos { it }
+                                        do {
+                                            val heldMillis = (withFrameNanos { it } - startNanos) / 1_000_000L
+                                            holdProgress.snapTo(holdProgress(0f, heldMillis, BREATHE_HOLD_MILLIS))
+                                        } while (holdProgress.value < 1f)
+                                        holding = false
+                                        breatheDone = true
+                                    }
+                                }
+                                true
+                            }
                         }
                         .pointerInput(Unit) {
                             detectTapGestures(
@@ -628,6 +653,18 @@ private fun BreatheSlideUnlock(
                         .clip(CircleShape)
                         .background(UnlockSurface)
                         .border(1.dp, UnlockAccent.copy(alpha = 0.35f), CircleShape)
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                            contentDescription = "Slide to unlock"
+                            onClick(label = "Unlock") {
+                                if (!completed) {
+                                    completed = true
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    latestOnUnlocked()
+                                }
+                                true
+                            }
+                        }
                         .onSizeChanged { trackWidthPx = it.width.toFloat() }
                         .padding(thumbPadding),
                 ) {

@@ -18,6 +18,9 @@ class ReminderRepositoryTest {
         override suspend fun deleteReminder(reminderId: String) { rows.remove(reminderId) }
         val history = mutableListOf<ReminderOccurrenceEntity>()
         override suspend fun getOccurrenceHistory(reminderId: String) = history.filter { it.reminderId == reminderId }
+        override suspend fun getAllOccurrences() = history.toList()
+        override suspend fun getOccurrence(reminderId: String, occurrenceMillis: Long) =
+            history.firstOrNull { it.reminderId == reminderId && it.occurrenceMillis == occurrenceMillis }
         override suspend fun upsertOccurrence(entity: ReminderOccurrenceEntity) {
             history.removeAll { it.reminderId == entity.reminderId && it.occurrenceMillis == entity.occurrenceMillis }
             history += entity

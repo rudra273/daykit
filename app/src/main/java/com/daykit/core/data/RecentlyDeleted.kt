@@ -27,7 +27,7 @@ object RecentlyDeleted {
 
     fun daysLeftLabel(deletedAtMillis: Long, nowMillis: Long): String =
         when (val days = daysLeft(deletedAtMillis, nowMillis)) {
-            0 -> "Deleted today"
+            0 -> "Expires today"
             1 -> "1 day left"
             else -> "$days days left"
         }

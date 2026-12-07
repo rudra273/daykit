@@ -251,7 +251,11 @@ fun DayKitNavHost(
             NotificationsScreen(
                 container = container,
                 onBack = back,
-                onNavigate = { route -> navController.navigate(route) },
+                onNavigate = { route ->
+                    if (route in Routes.ALL_VALID) {
+                        runCatching { navController.navigate(route) }
+                    }
+                },
                 onOpenSettings = { navController.navigate(Routes.SETTINGS_NOTIFICATIONS) },
             )
         }

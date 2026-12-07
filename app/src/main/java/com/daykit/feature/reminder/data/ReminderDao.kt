@@ -32,6 +32,12 @@ interface ReminderDao {
     @Query("SELECT * FROM reminder_occurrences WHERE reminderId = :reminderId ORDER BY occurrenceMillis DESC LIMIT 50")
     suspend fun getOccurrenceHistory(reminderId: String): List<ReminderOccurrenceEntity>
 
+    @Query("SELECT * FROM reminder_occurrences ORDER BY occurrenceMillis ASC")
+    suspend fun getAllOccurrences(): List<ReminderOccurrenceEntity>
+
+    @Query("SELECT * FROM reminder_occurrences WHERE reminderId = :reminderId AND occurrenceMillis = :occurrenceMillis LIMIT 1")
+    suspend fun getOccurrence(reminderId: String, occurrenceMillis: Long): ReminderOccurrenceEntity?
+
     @Upsert
     suspend fun upsertOccurrence(entity: ReminderOccurrenceEntity)
 

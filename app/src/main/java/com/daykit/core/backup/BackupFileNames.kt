@@ -17,8 +17,7 @@ object BackupFileNames {
         Regex("""daykit-backup-v(\d+)-(\d{8})T(\d{6})Z(?:-([ma]))?\.daykit""")
     private val driveFormatter = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmssX")
         .withZone(ZoneOffset.UTC)
-    private val displayFormatter = DateTimeFormatter.ofPattern("dd MMM, h:mm a", Locale.ENGLISH)
-        .withZone(ZoneId.of("Asia/Kolkata"))
+    private val displayPattern = DateTimeFormatter.ofPattern("dd MMM, h:mm a", Locale.ENGLISH)
 
     fun backupName(
         payloadVersion: Int = DayKitBackupService.PAYLOAD_VERSION,
@@ -29,23 +28,22 @@ object BackupFileNames {
             "${source.nameMarker}.daykit"
     }
 
-    fun parse(name: String): BackupFileNameInfo? {
-        driveBackupRegex.matchEntire(name)?.let { match ->
+    fun parse(name: String, zone: ZoneId = ZoneId.systemDefault()): BackupFileNameInfo? {
+        val match = driveBackupRegex.matchEntire(name) ?: return null
+        return runCatching {
             val instant = parseUtc(match.groupValues[2], match.groupValues[3])
-            return BackupFileNameInfo(
+            BackupFileNameInfo(
                 version = match.groupValues[1].toInt(),
                 exportedAtMillis = instant.toEpochMilli(),
-                exportedAt = displayFormatter.format(instant),
+                exportedAt = displayPattern.withZone(zone).format(instant),
                 // Absent on pre-marker names; the caller falls back to appProperties.
                 source = DriveBackupSource.fromNameMarker(match.groupValues[4]),
             )
-        }
-
-        return null
+        }.getOrNull()
     }
 
-    fun displayDate(millis: Long): String {
-        return displayFormatter.format(Instant.ofEpochMilli(millis))
+    fun displayDate(millis: Long, zone: ZoneId = ZoneId.systemDefault()): String {
+        return displayPattern.withZone(zone).format(Instant.ofEpochMilli(millis))
     }
 
     private fun parseUtc(date: String, time: String): Instant {

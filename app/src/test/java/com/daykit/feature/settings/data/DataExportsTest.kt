@@ -46,4 +46,22 @@ class DataExportsTest {
         assertTrue(text.startsWith("# Untitled\n_Updated 2 Jan 1970 · work_\n\nsecond\n"))
         assertTrue(text.contains("\n---\n\n# Old\n"))
     }
+
+    @Test fun csvNeutralizesSpreadsheetFormulas() {
+        val csv = DataExports.expensesCsv(
+            listOf(
+                expense("2026-09-01", "=SUM(A1:A2)", 100, note = "+1+1"),
+                expense("2026-09-02", "-cmd", 200, note = "@import"),
+                expense("2026-09-03", "\t=1", 300, note = "\r=2"),
+            ),
+            currencyCode = "USD",
+        )
+        val lines = csv.split("\r\n")
+        assertTrue(lines[1].contains("'=SUM(A1:A2)"))
+        assertTrue(lines[1].contains("'+1+1"))
+        assertTrue(lines[2].contains("'-cmd"))
+        assertTrue(lines[2].contains("'@import"))
+        assertTrue(lines[3].contains("'\t=1"))
+        assertTrue(lines[3].contains("'\r=2"))
+    }
 }

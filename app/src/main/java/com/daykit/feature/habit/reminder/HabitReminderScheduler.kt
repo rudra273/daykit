@@ -23,20 +23,19 @@ class HabitReminderScheduler(
         }
         schedule(
             habitId = habit.habitId,
-            habitName = habit.name,
             hour = habit.reminderHour,
             minute = habit.reminderMinute,
         )
     }
 
-    fun schedule(habitId: String, habitName: String, hour: Int, minute: Int) {
-        val delayMinutes = minutesUntil(hour, minute)
+    fun schedule(habitId: String, hour: Int, minute: Int, forceNextDay: Boolean = false) {
+        val delayMinutes = minutesUntil(hour, minute, forceNextDay)
+        // Privacy: never store plaintext habit names in WorkManager's unencrypted inputData.
         val request = OneTimeWorkRequestBuilder<HabitReminderWorker>()
             .setInitialDelay(delayMinutes, TimeUnit.MINUTES)
             .setInputData(
                 workDataOf(
                     HabitReminderWorker.KEY_HABIT_ID to habitId,
-                    HabitReminderWorker.KEY_HABIT_NAME to habitName,
                     HabitReminderWorker.KEY_HOUR to hour,
                     HabitReminderWorker.KEY_MINUTE to minute,
                 ),
@@ -49,10 +48,11 @@ class HabitReminderScheduler(
         workManager.cancelUniqueWork(workName(habitId))
     }
 
-    private fun minutesUntil(hour: Int, minute: Int): Long {
+    private fun minutesUntil(hour: Int, minute: Int, forceNextDay: Boolean): Long {
         val now = LocalDateTime.now()
         var target = now.withHour(hour.coerceIn(0, 23)).withMinute(minute.coerceIn(0, 59)).withSecond(0).withNano(0)
-        if (!target.isAfter(now)) {
+        // Advance to tomorrow if target has passed or is within 2 minutes (avoids duplicate same-day firing).
+        if (forceNextDay || !target.isAfter(now.plusMinutes(2))) {
             target = target.plusDays(1)
         }
         return Duration.between(now, target).toMinutes().coerceAtLeast(1)

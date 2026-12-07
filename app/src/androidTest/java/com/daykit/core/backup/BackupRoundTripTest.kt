@@ -94,19 +94,42 @@ class BackupRoundTripTest {
         once.forEach { (key, section) -> assertEquals("$key duplicated on re-import", canonical(section), canonical(twice[key])) }
     }
 
-    /** A schemaVersion bump on one side must be reported, never silently dropped. */
     @Test
-    fun aSchemaVersionMismatchIsReportedAndTheRestStillRestores() = runBlocking {
-        source.seed()
-        val backup = source.service.exportEncrypted(PASSWORD.toCharArray(), source.toolKeys)
+    fun exportFailsInsteadOfDroppingImagesOverTheLimit() = runBlocking {
+        val image = ByteArray(BackupLimits.MAX_VAULT_BYTES / 4)
+        repeat(4) { index ->
+            val noteId = source.notes.addNote("Note $index", "", "")
+            source.notes.addImage(noteId, image)
+        }
+        val notesOnly = setOf(BackupToolKeys.NOTES)
+        val backup = source.service.exportEncrypted(PASSWORD.toCharArray(), notesOnly)
+        val report = target.service.importEncrypted(backup, PASSWORD.toCharArray())
+        assertTrue(report.isCompleteRestore)
+        assertEquals(4, target.notes.countLiveImages())
 
-        val bumped = target.contributors.map { contributor ->
+        val extraNote = source.notes.addNote("One more note", "", "")
+        source.notes.addImage(extraNote, byteArrayOf(1))
+        try {
+            source.service.exportEncrypted(PASSWORD.toCharArray(), notesOnly)
+            fail("A backup that would lose an image succeeded")
+        } catch (error: BackupSizeException) {
+            assertTrue(error.message.orEmpty().contains("Secure Note images"))
+        }
+        assertEquals(5, source.notes.countLiveImages())
+    }
+
+    @Test
+    fun aNewerSectionSchemaIsReportedAndTheRestStillRestores() = runBlocking {
+        source.seed()
+        val newerContributors = source.contributors.map { contributor ->
             if (contributor.toolKey != BackupToolKeys.NOTES) contributor
             else object : BackupContributor by contributor {
                 override val schemaVersion = contributor.schemaVersion + 1
             }
         }
-        val report = DayKitBackupService(crypto, bumped).importEncrypted(backup, PASSWORD.toCharArray())
+        val backup = DayKitBackupService(crypto, newerContributors)
+            .exportEncrypted(PASSWORD.toCharArray(), source.toolKeys)
+        val report = target.service.importEncrypted(backup, PASSWORD.toCharArray())
 
         assertFalse(report.isCompleteRestore)
         assertEquals(listOf(BackupToolKeys.NOTES), report.skipped.map { it.toolKey })

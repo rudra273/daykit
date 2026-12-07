@@ -34,29 +34,55 @@ class FocusScheduleScheduler(
         }
     }
 
+    fun cancelById(scheduleId: String) {
+        val startCode = scheduleId.hashCode() * 31 + 1
+        val endCode = scheduleId.hashCode() * 31 + 2
+        val startPi = PendingIntent.getBroadcast(
+            appContext,
+            startCode,
+            Intent(appContext, FocusScheduleReceiver::class.java).setAction(FocusScheduleReceiver.ACTION_START),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val endPi = PendingIntent.getBroadcast(
+            appContext,
+            endCode,
+            Intent(appContext, FocusScheduleReceiver::class.java).setAction(FocusScheduleReceiver.ACTION_END),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        runCatching { alarmManager.cancel(startPi) }
+        runCatching { alarmManager.cancel(endPi) }
+    }
+
     fun cancel(armed: ArmedSchedule) {
-        alarmManager.cancel(startIntent(armed))
-        alarmManager.cancel(endIntent(armed))
+        runCatching { alarmManager.cancel(startIntent(armed)) }
+        runCatching { alarmManager.cancel(endIntent(armed)) }
     }
 
     private fun schedule(triggerAtMillis: Long, pendingIntent: PendingIntent) {
         // An alarm in the past fires immediately, which for a start alarm would
         // re-block an app whose window has already closed.
         if (triggerAtMillis <= System.currentTimeMillis()) return
-        if (canScheduleExactAlarms()) {
-            alarmManager.setExactAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                triggerAtMillis,
-                pendingIntent,
-            )
+        val scheduledExact = if (canScheduleExactAlarms()) {
+            runCatching {
+                alarmManager.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMillis,
+                    pendingIntent,
+                )
+                true
+            }.getOrDefault(false)
         } else {
-            // No exact-alarm permission: best-effort, may drift by minutes. The
-            // Focus screen warns the user rather than pretending it's exact.
-            alarmManager.setAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                triggerAtMillis,
-                pendingIntent,
-            )
+            false
+        }
+        if (!scheduledExact) {
+            // No exact-alarm permission (or revoked mid-call): best-effort fallback.
+            runCatching {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMillis,
+                    pendingIntent,
+                )
+            }
         }
     }
 

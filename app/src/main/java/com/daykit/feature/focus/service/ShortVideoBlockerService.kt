@@ -11,6 +11,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.content.ContextCompat
 import com.daykit.R
 import com.daykit.feature.focus.data.ShortVideoMode
 import com.daykit.feature.focus.data.ShortVideoStore
@@ -42,9 +43,23 @@ class ShortVideoBlockerService : AccessibilityService() {
     private var lastTickElapsed = 0L
     private var screenOffReceiverRegistered = false
 
+    private var lastFacebookScanAt = 0L
+    private var lastFacebookResult = false
+
     private val refresh = Runnable { updateBlock() }
     private val usageTick = Runnable { onUsageTick() }
-    private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+    private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        // Ignore live usage/block counter writes made by this service itself —
+        // otherwise recordBlock()/addUsageMillis() synchronously resets redirectAttempts
+        // and spams setServiceInfo() + GLOBAL_ACTION_BACK in an infinite loop.
+        if (key != null && (
+                key.startsWith("used_ms_") ||
+                    key.startsWith("usage_date_") ||
+                    key.startsWith("blocks_")
+                )
+        ) {
+            return@OnSharedPreferenceChangeListener
+        }
         updateTargets()
     }
     private val screenOffReceiver = object : BroadcastReceiver() {
@@ -60,7 +75,12 @@ class ShortVideoBlockerService : AccessibilityService() {
         preferences.registerOnSharedPreferenceChangeListener(preferenceListener)
         if (!screenOffReceiverRegistered) {
             runCatching {
-                registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+                ContextCompat.registerReceiver(
+                    this,
+                    screenOffReceiver,
+                    IntentFilter(Intent.ACTION_SCREEN_OFF),
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
                 screenOffReceiverRegistered = true
             }
         }
@@ -68,15 +88,22 @@ class ShortVideoBlockerService : AccessibilityService() {
     }
 
     private fun updateTargets() {
-        targets = store.activeTargets()
-        serviceInfo = serviceInfo.apply {
-            packageNames = targets.map { it.packageName }.ifEmpty { listOf(packageName) }.toTypedArray()
+        val nextTargets = store.activeTargets()
+        val changed = nextTargets != targets
+        targets = nextTargets
+        val desiredPackages = targets.map { it.packageName }.ifEmpty { listOf(packageName) }.toTypedArray()
+        val info = serviceInfo
+        if (info != null && !info.packageNames.contentEquals(desiredPackages)) {
+            info.packageNames = desiredPackages
+            runCatching { serviceInfo = info }
         }
         if (activeWatchTarget != null && activeWatchTarget !in targets) {
             endWatchSession()
         }
-        resetRedirect()
-        if (targets.isNotEmpty()) scheduleCheck()
+        if (changed) {
+            resetRedirect()
+            if (targets.isNotEmpty()) scheduleCheck()
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
@@ -100,7 +127,7 @@ class ShortVideoBlockerService : AccessibilityService() {
         }
     }
 
-    private fun scheduleCheck(delayMillis: Long = 40) {
+    private fun scheduleCheck(delayMillis: Long = 160) {
         if (!handler.hasCallbacks(refresh)) handler.postDelayed(refresh, delayMillis)
     }
 
@@ -219,8 +246,28 @@ class ShortVideoBlockerService : AccessibilityService() {
                 root.hasVisibleId(target, "reel_item_toolbar_container") ||
                     root.hasVisibleId(target, "root_clips_layout") ||
                     root.hasVisibleId(target, "clips_author_username")
-            ShortVideoTarget.Facebook -> visibleNodes(root).any { node ->
-                node.hasLabel("Reel details") || node.hasLabel("Reels tab details")
+            ShortVideoTarget.Facebook -> {
+                // Throttle expensive accessibility tree traversals on scroll/content events
+                // and support both view IDs and multi-language labels for Reels viewers.
+                val now = SystemClock.uptimeMillis()
+                if (now - lastFacebookScanAt < 200L) {
+                    lastFacebookResult
+                } else {
+                    lastFacebookScanAt = now
+                    val detected = root.hasVisibleId(target, "fb_shorts_viewer_container") ||
+                        root.hasVisibleId(target, "reels_viewer_container") ||
+                        visibleNodes(root).any { node ->
+                            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                            val txt = node.text?.toString()?.trim().orEmpty()
+                            desc.equals("Reel details", ignoreCase = true) ||
+                                desc.equals("Reels tab details", ignoreCase = true) ||
+                                txt.equals("Reel details", ignoreCase = true) ||
+                                txt.equals("Reels tab details", ignoreCase = true) ||
+                                node.viewIdResourceName?.contains("fb_shorts", ignoreCase = true) == true
+                        }
+                    lastFacebookResult = detected
+                    detected
+                }
             }
         }
     }
@@ -236,7 +283,11 @@ class ShortVideoBlockerService : AccessibilityService() {
                 it.isClickable && it.isEnabled && it.hasLabel("Home")
             }
             ShortVideoTarget.Facebook -> visibleNodes(root).firstOrNull {
-                it.isClickable && it.isEnabled && it.hasLabel("Home, tab 1 of 6")
+                val desc = it.contentDescription?.toString()?.trim().orEmpty()
+                it.isClickable && it.isEnabled && (
+                    desc.startsWith("Home, tab 1 of", ignoreCase = true) ||
+                        it.hasLabel("Home")
+                    )
             }
         }
         return homeTab?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true

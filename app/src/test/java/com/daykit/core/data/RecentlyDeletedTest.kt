@@ -24,6 +24,6 @@ class RecentlyDeletedTest {
     @Test fun labels() {
         assertEquals("30 days left", RecentlyDeleted.daysLeftLabel(deletedAt, deletedAt))
         assertEquals("1 day left", RecentlyDeleted.daysLeftLabel(deletedAt, deletedAt + 29 * day + 1))
-        assertEquals("Deleted today", RecentlyDeleted.daysLeftLabel(deletedAt, deletedAt + 31 * day))
+        assertEquals("Expires today", RecentlyDeleted.daysLeftLabel(deletedAt, deletedAt + 31 * day))
     }
 }

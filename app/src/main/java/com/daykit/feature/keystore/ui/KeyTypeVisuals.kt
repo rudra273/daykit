@@ -51,7 +51,7 @@ internal fun KeyType.accent(): Color {
 internal fun accentFor(key: String): Color {
     val a = MaterialTheme.extendedColors.accents
     val palette = listOf(a.blue, a.teal, a.green, a.red, a.orange, a.yellow, a.purple, a.pink, a.indigo)
-    return palette[kotlin.math.abs(key.hashCode()) % palette.size]
+    return palette[(key.hashCode() and 0x7fffffff) % palette.size]
 }
 
 /**

@@ -83,4 +83,20 @@ class ReminderRecurrenceTest {
     @Test(expected = IllegalArgumentException::class) fun rejectsEmptyWeekdays() {
         rule(ReminderFrequency.WEEKLY, "2026-09-14T09:00:00Z")
     }
+
+    @Test fun largeIntervalsJumpDirectlyWithoutBruteForce() {
+        val yearly = rule(ReminderFrequency.YEARLY, "2024-02-29T09:00:00Z", interval = 999)
+        assertEquals(millis("3023-02-28T09:00:00Z"), yearly.nextAfter(yearly.anchorMillis))
+
+        val monthly = rule(ReminderFrequency.MONTHLY, "2026-01-31T09:00:00Z", interval = 999)
+        assertEquals(millis("2109-04-30T09:00:00Z"), monthly.nextAfter(monthly.anchorMillis))
+
+        val weekly = rule(ReminderFrequency.WEEKLY, "2026-09-14T09:00:00Z", interval = 999, days = 1)
+        val expectedWeekly = ZonedDateTime.parse("2026-09-14T09:00:00Z").plusWeeks(999).toInstant().toEpochMilli()
+        assertEquals(expectedWeekly, weekly.nextAfter(weekly.anchorMillis))
+
+        val daily = rule(ReminderFrequency.DAILY, "2026-09-14T09:00:00Z", interval = 999)
+        val expectedDaily = ZonedDateTime.parse("2026-09-14T09:00:00Z").plusDays(999).toInstant().toEpochMilli()
+        assertEquals(expectedDaily, daily.nextAfter(daily.anchorMillis))
+    }
 }

@@ -1,5 +1,7 @@
 package com.daykit.core.backup
 
+import com.daykit.core.security.SensitiveDataLockedException
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -76,17 +78,18 @@ class DayKitBackupService(
             runCatching {
                 val section = tools.getJSONObject(contributor.toolKey)
                 val sectionVersion = section.getInt("schemaVersion")
-                if (sectionVersion != contributor.schemaVersion) {
+                if (sectionVersion < 1 || sectionVersion > contributor.schemaVersion) {
                     skipped += SkippedSection(
                         toolKey = contributor.toolKey,
                         reason = "Saved in format v$sectionVersion, this version reads " +
-                            "v${contributor.schemaVersion}",
+                            "v1–v${contributor.schemaVersion}",
                     )
                 } else {
                     contributor.importJson(section.getJSONObject("payload"))
                     restored += contributor.toolKey
                 }
             }.onFailure { error ->
+                if (error is CancellationException || error is SensitiveDataLockedException) throw error
                 skipped += SkippedSection(
                     toolKey = contributor.toolKey,
                     reason = error.message ?: "Could not be read",

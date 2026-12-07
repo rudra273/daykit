@@ -30,31 +30,33 @@ class FocusScheduleReceiver : BroadcastReceiver() {
 
         val scheduleId = intent.getStringExtra(EXTRA_SCHEDULE_ID).orEmpty()
         val startMillis = intent.getLongExtra(EXTRA_START_MILLIS, 0L)
-        val priorLabel = container.focusScheduleCache.getArmed()
+        val armedMatch = container.focusScheduleCache.getArmed()
             .firstOrNull { it.scheduleId == scheduleId }
-            ?.label
-            .orEmpty()
+
+        // Ignore stale alarms from routines that were deleted or disabled before firing.
+        if (scheduleId.isBlank() || armedMatch == null) return
+        val priorLabel = armedMatch.label
 
         // The projection read/write touches SharedPreferences and Room, so hold
         // the broadcast open rather than racing receiver teardown.
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
+                var monitorStarted = true
                 if (action == ACTION_START &&
                     AppLockPermissionChecker.hasUsageAccess(context)
                 ) {
-                    AppMonitorService.start(context)
+                    monitorStarted = AppMonitorService.start(context)
                 }
 
-                if (scheduleId.isNotBlank()) {
-                    FocusNotifier.notifyRoutineState(
-                        context = context,
-                        scheduleId = scheduleId,
-                        label = priorLabel,
-                        started = action == ACTION_START,
-                        startMillis = startMillis,
-                    )
-                }
+                FocusNotifier.notifyRoutineState(
+                    context = context,
+                    scheduleId = scheduleId,
+                    label = priorLabel,
+                    started = action == ACTION_START,
+                    startMillis = startMillis,
+                    needsTapToActivate = action == ACTION_START && !monitorStarted,
+                )
 
                 // Re-projecting keeps a live window intact and arms the next
                 // occurrence of everything that isn't running.

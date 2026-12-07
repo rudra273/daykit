@@ -13,6 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.daykit.DayKitApplication
 import com.daykit.MainActivity
 import com.daykit.R
 import com.daykit.feature.notifications.data.DayKitNotificationCenter
@@ -26,22 +27,34 @@ class HabitReminderWorker(
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
         val habitId = inputData.getString(KEY_HABIT_ID).orEmpty()
-        val habitName = inputData.getString(KEY_HABIT_NAME).orEmpty()
-        val hour = inputData.getInt(KEY_HOUR, 20)
-        val minute = inputData.getInt(KEY_MINUTE, 0)
-        if (habitId.isBlank() || habitName.isBlank()) return Result.success()
+        if (habitId.isBlank()) return Result.success()
 
-        showNotification(habitId, habitName)
-        HabitReminderScheduler(applicationContext).schedule(
-            habitId = habitId,
-            habitName = habitName,
-            hour = hour,
-            minute = minute,
+        val app = applicationContext as? DayKitApplication ?: return Result.success()
+        val repository = app.container.habitRepository
+        val habit = runCatching { repository.getHabit(habitId) }.getOrNull()
+        val scheduler = HabitReminderScheduler(applicationContext)
+        if (habit == null || !habit.active || !habit.reminderEnabled) {
+            scheduler.cancel(habitId)
+            return Result.success()
+        }
+
+        val completedToday = runCatching {
+            repository.isCompletedOn(habitId, LocalDate.now())
+        }.getOrDefault(false)
+
+        if (!completedToday) {
+            showNotification(habit.habitId, habit.name)
+        }
+        scheduler.schedule(
+            habitId = habit.habitId,
+            hour = habit.reminderHour,
+            minute = habit.reminderMinute,
+            forceNextDay = true,
         )
         return Result.success()
     }
 
-    private fun showNotification(habitId: String, habitName: String) {
+    private suspend fun showNotification(habitId: String, habitName: String) {
         ensureChannel()
         if (
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -59,7 +72,7 @@ class HabitReminderWorker(
         )
         val title = "Time for $habitName"
         val body = "Check in today and keep the chain alive."
-        DayKitNotificationCenter.recordAsync(
+        DayKitNotificationCenter.recordNow(
             context = applicationContext,
             source = NotificationSource.Habit,
             title = title,
@@ -67,13 +80,20 @@ class HabitReminderWorker(
             targetRoute = Routes.TOOL_HABITS,
             dedupeKey = "habit:$habitId:${LocalDate.now()}",
         )
+        val publicNotification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_todo_tracker)
+            .setContentTitle("DayKit")
+            .setContentText("Habit reminder")
+            .build()
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_todo_tracker)
             .setContentTitle(title)
             .setContentText(body)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotification)
             .build()
         NotificationManagerCompat.from(applicationContext).notify(habitId.hashCode(), notification)
     }

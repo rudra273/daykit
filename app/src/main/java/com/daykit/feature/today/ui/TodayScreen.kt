@@ -81,6 +81,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.daykit.AppContainer
+import com.daykit.core.data.AppPreferences
 import com.daykit.core.designsystem.MinTouchTarget
 import com.daykit.core.designsystem.Spacing
 import com.daykit.core.designsystem.asAccentContainer
@@ -317,7 +318,7 @@ fun TodayScreen(
                     onToggle = { item ->
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         scope.launch {
-                            container.dayflowRepository.togglePlanItem(item.id, !item.completed)
+                            runCatching { container.dayflowRepository.togglePlanItem(item.id, !item.completed) }
                         }
                     },
                 )
@@ -336,12 +337,14 @@ fun TodayScreen(
                     onQuickAddWater = { amountMl, unit ->
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         scope.launch {
-                            container.dayflowRepository.logActivity(
-                                activityId = ActivityCatalog.ID_WATER,
-                                date = today,
-                                value = amountMl,
-                                unit = unit,
-                            )
+                            runCatching {
+                                container.dayflowRepository.logActivity(
+                                    activityId = ActivityCatalog.ID_WATER,
+                                    date = today,
+                                    value = amountMl,
+                                    unit = unit,
+                                )
+                            }
                         }
                     },
                     onLogActivity = { act -> logSheetState = Triple(act, today, null) },
@@ -367,15 +370,17 @@ fun TodayScreen(
                     onOpen = { onOpenTool(Routes.TOOL_HABITS) },
                     onToggle = { habit, completed ->
                         scope.launch {
-                            val newCompleted = !completed
-                            container.habitRepository.saveDailyProgress(
-                                habitId = habit.habitId,
-                                date = today,
-                                minutes = if (newCompleted && habit.goalType == HabitGoalType.Time) habit.targetMinutes.coerceAtLeast(1) else 0,
-                                progressCount = if (newCompleted && habit.goalType == HabitGoalType.Count) habit.targetCount.coerceAtLeast(1) else 0,
-                                completed = newCompleted,
-                                note = "",
-                            )
+                            runCatching {
+                                val newCompleted = !completed
+                                container.habitRepository.saveDailyProgress(
+                                    habitId = habit.habitId,
+                                    date = today,
+                                    minutes = if (newCompleted && habit.goalType == HabitGoalType.Time) habit.targetMinutes.coerceAtLeast(1) else 0,
+                                    progressCount = if (newCompleted && habit.goalType == HabitGoalType.Count) habit.targetCount.coerceAtLeast(1) else 0,
+                                    completed = newCompleted,
+                                    note = null,
+                                )
+                            }
                         }
                     },
                 )
@@ -390,7 +395,7 @@ fun TodayScreen(
                     accent = accents.orange,
                     onOpen = { onOpenTool(Routes.TOOL_REMINDERS) },
                     onComplete = { reminder ->
-                        scope.launch { container.reminderRepository.markComplete(reminder.reminderId) }
+                        scope.launch { runCatching { container.reminderRepository.markComplete(reminder.reminderId) } }
                     },
                 )
             }
@@ -470,17 +475,19 @@ fun TodayScreen(
                 planSheetState = null
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 scope.launch {
-                    if (existingItem != null) {
-                        container.dayflowRepository.updatePlanItem(
-                            existingItem.copy(
-                                date = date.toString(),
-                                title = title,
-                                note = note,
-                                priority = priority,
-                            ),
-                        )
-                    } else {
-                        container.dayflowRepository.addPlanItem(date, title, note, priority)
+                    runCatching {
+                        if (existingItem != null) {
+                            container.dayflowRepository.updatePlanItem(
+                                existingItem.copy(
+                                    date = date.toString(),
+                                    title = title,
+                                    note = note,
+                                    priority = priority,
+                                ),
+                            )
+                        } else {
+                            container.dayflowRepository.addPlanItem(date, title, note, priority)
+                        }
                     }
                 }
             },
@@ -488,7 +495,7 @@ fun TodayScreen(
                 {
                     val id = existingItem.id
                     planSheetState = null
-                    scope.launch { container.dayflowRepository.deletePlanItem(id) }
+                    scope.launch { runCatching { container.dayflowRepository.deletePlanItem(id) } }
                 }
             } else null,
             onDismiss = { planSheetState = null },
@@ -505,41 +512,43 @@ fun TodayScreen(
                 logSheetState = null
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 scope.launch {
-                    if (existingLog != null) {
-                        container.dayflowRepository.updateActivityLog(
-                            existingLog.copy(
-                                date = date.toString(),
+                    runCatching {
+                        if (existingLog != null) {
+                            container.dayflowRepository.updateActivityLog(
+                                existingLog.copy(
+                                    date = date.toString(),
+                                    value = value,
+                                    secondaryValue = secondaryValue,
+                                    unit = unit,
+                                    tag = tag,
+                                    costMinor = costMinor,
+                                    note = note,
+                                ),
+                            )
+                        } else if (spanDays > 1) {
+                            container.dayflowRepository.logActivityRange(
+                                activityId = activity.id,
+                                startDate = date,
+                                spanDays = spanDays,
                                 value = value,
                                 secondaryValue = secondaryValue,
                                 unit = unit,
                                 tag = tag,
                                 costMinor = costMinor,
                                 note = note,
-                            ),
-                        )
-                    } else if (spanDays > 1) {
-                        container.dayflowRepository.logActivityRange(
-                            activityId = activity.id,
-                            startDate = date,
-                            spanDays = spanDays,
-                            value = value,
-                            secondaryValue = secondaryValue,
-                            unit = unit,
-                            tag = tag,
-                            costMinor = costMinor,
-                            note = note,
-                        )
-                    } else {
-                        container.dayflowRepository.logActivity(
-                            activityId = activity.id,
-                            date = date,
-                            value = value,
-                            secondaryValue = secondaryValue,
-                            unit = unit,
-                            tag = tag,
-                            costMinor = costMinor,
-                            note = note,
-                        )
+                            )
+                        } else {
+                            container.dayflowRepository.logActivity(
+                                activityId = activity.id,
+                                date = date,
+                                value = value,
+                                secondaryValue = secondaryValue,
+                                unit = unit,
+                                tag = tag,
+                                costMinor = costMinor,
+                                note = note,
+                            )
+                        }
                     }
                 }
             },
@@ -547,7 +556,7 @@ fun TodayScreen(
                 {
                     val id = existingLog.id
                     logSheetState = null
-                    scope.launch { container.dayflowRepository.deleteActivityLog(id) }
+                    scope.launch { runCatching { container.dayflowRepository.deleteActivityLog(id) } }
                 }
             } else null,
             onDismiss = { logSheetState = null },
@@ -943,7 +952,9 @@ private fun FocusCard(
             }
             Text("Daily limits", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.extendedColors.textMuted)
             // The limits closest to running out first.
-            limits.sortedByDescending { (usage[it.packageName] ?: 0L).toFloat() / (it.dailyLimitMinutes * 60_000L) }
+            limits
+                .filter { it.dailyLimitMinutes > 0 }
+                .sortedByDescending { (usage[it.packageName] ?: 0L).toFloat() / (it.dailyLimitMinutes * 60_000L) }
                 .take(3)
                 .forEach { limit -> LimitRow(limit, apps[limit.packageName], usage[limit.packageName] ?: 0L) }
         }
@@ -952,7 +963,7 @@ private fun FocusCard(
 
 @Composable
 private fun LimitRow(limit: FocusAppLimit, app: InstalledApp?, usedMillis: Long) {
-    val limitMillis = limit.dailyLimitMinutes * 60_000L
+    val limitMillis = (limit.dailyLimitMinutes * 60_000L).coerceAtLeast(1L)
     val exceeded = usedMillis >= limitMillis
     val color = if (exceeded) MaterialTheme.extendedColors.danger else FocusMode.DailyLimit.accent
     val label = app?.label ?: limit.packageName
@@ -963,13 +974,13 @@ private fun LimitRow(limit: FocusAppLimit, app: InstalledApp?, usedMillis: Long)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Text(
-                    if (exceeded) "Locked till midnight" else "${FocusUsageTracker.formatUsage(limitMillis - usedMillis)} left",
+                    if (exceeded) "Locked till midnight" else "${FocusUsageTracker.formatUsage((limitMillis - usedMillis).coerceAtLeast(0L))} left",
                     style = MaterialTheme.typography.labelMedium,
                     color = color,
                 )
             }
             Spacer(Modifier.height(6.dp))
-            FocusBudgetBar(progress = usedMillis.toFloat() / limitMillis, color = color)
+            FocusBudgetBar(progress = (usedMillis.toFloat() / limitMillis).coerceIn(0f, 1f), color = color)
         }
     }
 }
@@ -1303,7 +1314,10 @@ private fun TodayActivitiesCard(
         if (todayLogs.isNotEmpty()) {
             Spacer(Modifier.height(Spacing.md))
             HorizontalDivider(color = MaterialTheme.extendedColors.divider)
-            val timeFmt = remember { java.time.format.DateTimeFormatter.ofPattern(TimeFormat.pattern()) }
+            val timeFormatPref by AppPreferences.rememberPreference(AppPreferences.KEY_TIME_FORMAT) {
+                AppPreferences.timeFormat
+            }
+            val timeFmt = remember(timeFormatPref) { java.time.format.DateTimeFormatter.ofPattern(TimeFormat.pattern()) }
             todayLogs.take(4).forEachIndexed { idx, log ->
                 val act = allActivitiesById[log.activityId]
                 val actAccent = act?.let { dayflowAccentColor(it.colorKey) } ?: accent
@@ -1619,7 +1633,10 @@ private fun SpendingCard(
                 Spacer(Modifier.width(Spacing.xl))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                     slices.forEach { slice ->
-                        LegendRow(slice.color, slice.label, "${(slice.value * 100 / total.coerceAtLeast(1))}%")
+                        val pct = ((slice.value.toDouble() / total.coerceAtLeast(1L).toDouble()) * 100.0)
+                            .toInt()
+                            .coerceIn(0, 100)
+                        LegendRow(slice.color, slice.label, "$pct%")
                     }
                 }
             }

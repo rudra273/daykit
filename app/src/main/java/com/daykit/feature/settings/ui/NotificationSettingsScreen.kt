@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.AlarmOn
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CameraFront
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Fullscreen
@@ -89,6 +90,9 @@ fun NotificationSettingsScreen(
     val notifyBackupStatus by AppPreferences.rememberPreference(AppPreferences.KEY_NOTIFY_BACKUP_STATUS) {
         AppPreferences.notifyBackupStatus
     }
+    val notifyFrontCamera by AppPreferences.rememberPreference(AppPreferences.KEY_NOTIFY_FRONT_CAMERA) {
+        AppPreferences.notifyFrontCamera
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -131,7 +135,7 @@ fun NotificationSettingsScreen(
                     leadingIcon = Icons.AutoMirrored.Rounded.VolumeUp,
                     leadingAccent = accents.purple,
                     trailing = { NavChevron() },
-                    onClick = { context.startActivity(reminderChannelSettings(context)) },
+                    onClick = { runCatching { context.startActivity(reminderChannelSettings(context)) } },
                 )
             }
         }
@@ -188,6 +192,20 @@ fun NotificationSettingsScreen(
                         AppSwitch(
                             checked = notifyBackupStatus,
                             onCheckedChange = { AppPreferences.notifyBackupStatus = it },
+                        )
+                    },
+                )
+                RowDivider()
+                AppListRow(
+                    headline = "Front Camera Edge Light",
+                    supporting = "Prompt to turn on Edge Light when the front camera opens",
+                    leadingIcon = Icons.Rounded.CameraFront,
+                    leadingAccent = accents.orange,
+                    onClick = { AppPreferences.notifyFrontCamera = !notifyFrontCamera },
+                    trailing = {
+                        AppSwitch(
+                            checked = notifyFrontCamera,
+                            onCheckedChange = { AppPreferences.notifyFrontCamera = it },
                         )
                     },
                 )

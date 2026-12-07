@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
@@ -92,4 +93,24 @@ interface ExpenseDao {
 
     @Query("DELETE FROM expense_entries WHERE sourceBillId = :billId AND monthKey >= :fromMonthKey AND kind = 'monthly_bill'")
     suspend fun deleteFutureBillOccurrences(billId: String, fromMonthKey: String)
+
+    @Transaction
+    suspend fun importAllAtomically(
+        months: List<ExpenseMonthEntity>,
+        bills: List<MonthlyBillEntity>,
+        billAmounts: List<MonthlyBillAmountEntity>,
+        entries: List<ExpenseEntryEntity>,
+    ) {
+        months.forEach { upsertMonth(it) }
+        bills.forEach { bill ->
+            val existing = getBill(bill.billId)
+            upsertBill(bill.copy(id = existing?.id ?: 0))
+        }
+        billAmounts.forEach { upsertBillAmount(it) }
+        entries.forEach { entry ->
+            val existing = getEntry(entry.entryId)
+                ?: entry.sourceBillId?.let { getBillOccurrence(entry.monthKey, it) }
+            upsertEntry(entry.copy(id = existing?.id ?: 0))
+        }
+    }
 }

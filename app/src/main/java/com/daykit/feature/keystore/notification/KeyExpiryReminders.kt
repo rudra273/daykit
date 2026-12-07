@@ -118,7 +118,7 @@ class KeyExpiryWorker(
         return Result.success()
     }
 
-    private fun show(entryId: String, kind: KeyExpiry.Kind, expiresOn: LocalDate) {
+    private suspend fun show(entryId: String, kind: KeyExpiry.Kind, expiresOn: LocalDate) {
         val context = applicationContext
         ensureChannel(context)
         // The runtime permission only exists from Android 13; below it the check would deny.
@@ -141,7 +141,7 @@ class KeyExpiryWorker(
             }
         }
         // Privacy invariant: generic copy only — never store card or document names.
-        DayKitNotificationCenter.recordAsync(
+        DayKitNotificationCenter.recordNow(
             context = context,
             source = NotificationSource.Security,
             title = title,
@@ -155,14 +155,21 @@ class KeyExpiryWorker(
             Intent(context, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val publicNotification = NotificationCompat.Builder(context, KeyExpiryReminders.CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_key_store)
+            .setContentTitle("DayKit")
+            .setContentText("Key Store reminder")
+            .build()
         val notification = NotificationCompat.Builder(context, KeyExpiryReminders.CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_key_store)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(openApp)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotification)
             .build()
         NotificationManagerCompat.from(context).notify(KeyExpiryReminders.notificationId(entryId), notification)
     }

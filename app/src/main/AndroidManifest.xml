@@ -33,6 +33,16 @@
         <intent>
             <action android:name="android.intent.action.DIAL" />
         </intent>
+        <intent>
+            <action android:name="com.android.phone.EmergencyDialer.DIAL" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SHOW_ALARMS" />
+        </intent>
     </queries>
 
     <application
@@ -52,14 +62,15 @@
             android:excludeFromRecents="true"
             android:exported="false"
             android:launchMode="singleTop"
-            android:showWhenLocked="true"
             android:taskAffinity=""
             android:theme="@style/Theme.DayKit.Lock" />
 
         <activity
             android:name=".feature.focus.ui.FocusModeActivity"
+            android:excludeFromRecents="true"
             android:exported="false"
             android:launchMode="singleTask"
+            android:taskAffinity=""
             android:theme="@style/Theme.DayKit.Lock" />
 
         <activity
@@ -167,10 +178,11 @@
 
         <receiver
             android:name=".feature.reminder.notification.ReminderRestoreReceiver"
-            android:exported="false">
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
                 <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
         </receiver>
 
@@ -199,21 +211,24 @@
         </receiver>
 
         <receiver
+            android:name=".feature.widget.EventLightActionReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".feature.widget.EventLightWidgetProvider"
             android:label="@string/widget_event_light_title"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.daykit.feature.widget.ACTION_TOGGLE_EVENT_LIGHT" />
-                <action android:name="com.daykit.feature.widget.ACTION_TURN_ON_EVENT_LIGHT" />
-                <action android:name="com.daykit.feature.widget.ACTION_TURN_OFF_EVENT_LIGHT" />
-                <action android:name="com.daykit.feature.widget.ACTION_SET_EVENT_LIGHT_THICKNESS" />
-                <action android:name="com.daykit.feature.widget.ACTION_SET_EVENT_LIGHT_TEMP" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_event_light_info" />
         </receiver>
+
+        <receiver
+            android:name=".feature.widget.DayflowWidgetActionReceiver"
+            android:exported="false" />
 
         <receiver android:name=".feature.widget.DayflowWidgetProvider" android:exported="true">
             <intent-filter>
@@ -248,6 +263,9 @@
             android:exported="true"
             android:permission="android.permission.BIND_REMOTEVIEWS" />
         <receiver
+            android:name=".feature.widget.ReminderWidgetActionReceiver"
+            android:exported="false" />
+        <receiver
             android:name=".feature.widget.ReminderWidgetProvider"
             android:label="@string/widget_reminders_title"
             android:exported="true">
@@ -260,16 +278,25 @@
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_reminders_info" />
         </receiver>
         <receiver
+            android:name=".feature.widget.WeatherWidgetActionReceiver"
+            android:exported="false" />
+        <receiver
             android:name=".feature.widget.WeatherGlassWidgetProvider"
             android:label="@string/widget_weather_glass_title"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_weather_glass_info" />
         </receiver>
+        <receiver
+            android:name=".feature.widget.DailyCanvasWidgetActionReceiver"
+            android:exported="false" />
         <receiver
             android:name=".feature.widget.SolarArcWidgetProvider"
             android:label="@string/widget_solar_arc_title"
@@ -294,7 +321,6 @@
                 <action android:name="android.intent.action.DATE_CHANGED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-                <action android:name="com.daykit.feature.widget.ACTION_CLOCK_MINUTE_TICK" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -311,12 +337,14 @@
                 <action android:name="android.intent.action.DATE_CHANGED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-                <action android:name="com.daykit.feature.widget.ACTION_CLOCK_MINUTE_TICK" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_glass_clock_info" />
         </receiver>
+        <receiver
+            android:name=".feature.widget.StepsWidgetActionReceiver"
+            android:exported="false" />
         <receiver
             android:name=".feature.widget.StepsChartWidgetProvider"
             android:label="@string/widget_steps_chart_title"
@@ -326,9 +354,6 @@
                 <action android:name="android.intent.action.DATE_CHANGED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-                <action android:name="com.daykit.feature.widget.ACTION_STEPS_TOGGLE_SESSION" />
-                <action android:name="com.daykit.feature.widget.ACTION_STEPS_SELECT_BAR" />
-                <action android:name="com.daykit.feature.widget.ACTION_STEPS_SESSION_TICK" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -340,6 +365,8 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.ACTION_POWER_CONNECTED" />
+                <action android:name="android.intent.action.ACTION_POWER_DISCONNECTED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -353,6 +380,7 @@
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="android.intent.action.DATE_CHANGED" />
                 <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

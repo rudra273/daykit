@@ -3,6 +3,7 @@ package com.daykit.feature.focus.data
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.provider.AlarmClock
 import android.telecom.TelecomManager
 import android.view.inputmethod.InputMethodManager
@@ -21,14 +22,30 @@ object FocusEssentialPackages {
         "com.android.emergency",
         "com.android.incallui",
         "com.samsung.android.incallui",
+        "com.samsung.android.app.telephonyui",
         "com.google.android.dialer",
+        "com.google.android.apps.safetyhub",
         "com.samsung.android.dialer",
         "com.android.dialer",
+        "com.oplus.dialer",
+        "com.oneplus.dialer",
         "com.android.permissioncontroller",
         "com.google.android.permissioncontroller",
         "com.android.packageinstaller",
         "com.google.android.packageinstaller",
     )
+
+    /**
+     * Returns true while a cellular/emergency call is ringing or active.
+     * Uses AudioManager.mode rather than TelecomManager.isInCall so DayKit
+     * never needs READ_PHONE_STATE.
+     */
+    fun isInCall(context: Context): Boolean = runCatching {
+        val mode = context.getSystemService(AudioManager::class.java)?.mode
+        mode == AudioManager.MODE_IN_CALL ||
+            mode == AudioManager.MODE_RINGTONE ||
+            mode == AudioManager.MODE_CALL_SCREENING
+    }.getOrDefault(false)
 
     /** Resolves device-specific dialer, emergency, and keyboard packages. */
     fun resolveEssentialPackages(context: Context): Set<String> {

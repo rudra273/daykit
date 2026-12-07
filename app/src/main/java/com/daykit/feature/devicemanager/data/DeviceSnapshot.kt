@@ -11,6 +11,8 @@ import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import com.daykit.core.permissions.AppLockPermissionChecker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 data class AppInsight(
@@ -47,20 +49,22 @@ object DeviceReader {
         val now = System.currentTimeMillis()
         // UsageStats retention varies by device. A 90-day window is a useful ranking,
         // but "never seen" also includes apps with no retained usage data.
-        val usage = if (usageAccess) {
-            (context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager)
-                .queryAndAggregateUsageStats(now - 90L * 24 * 60 * 60 * 1000, now)
+        val usageManager = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+        val usage = if (usageAccess && usageManager != null) {
+            runCatching { usageManager.queryAndAggregateUsageStats(now - 90L * 24 * 60 * 60 * 1000, now) }
+                .getOrDefault(emptyMap())
         } else emptyMap()
-        val weekUsage = if (usageAccess) {
-            (context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager)
-                .queryAndAggregateUsageStats(now - 7L * 24 * 60 * 60 * 1000, now)
+        val weekUsage = if (usageAccess && usageManager != null) {
+            runCatching { usageManager.queryAndAggregateUsageStats(now - 7L * 24 * 60 * 60 * 1000, now) }
+                .getOrDefault(emptyMap())
         } else emptyMap()
-        val storage = context.getSystemService(Context.STORAGE_STATS_SERVICE) as StorageStatsManager
+        val storage = context.getSystemService(Context.STORAGE_STATS_SERVICE) as? StorageStatsManager
         val apps = pm.queryIntentActivities(launcher, PackageManager.MATCH_ALL)
             .distinctBy { it.activityInfo.packageName }
             .map { info ->
+                currentCoroutineContext().ensureActive()
                 val pkg = info.activityInfo.packageName
-                val bytes = if (usageAccess) runCatching {
+                val bytes = if (usageAccess && storage != null) runCatching {
                     val stats = storage.queryStatsForPackage(StorageManager.UUID_DEFAULT, pkg, android.os.Process.myUserHandle())
                     stats.appBytes + stats.dataBytes + stats.cacheBytes
                 }.getOrNull() else null
@@ -100,10 +104,13 @@ object DeviceReader {
         val resolver = context.contentResolver
         val root = DocumentsContract.getTreeDocumentId(tree)
         val pending = ArrayDeque<Pair<String, String>>()
+        val visitedDirs = HashSet<String>()
         pending.add(root to "")
+        visitedDirs.add(root)
         val found = mutableListOf<FileInsight>()
         var visited = 0
         while (pending.isNotEmpty() && visited < 10_000) {
+            currentCoroutineContext().ensureActive()
             val (parent, path) = pending.removeFirst()
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent)
             runCatching {
@@ -114,13 +121,15 @@ object DeviceReader {
                     DocumentsContract.Document.COLUMN_SIZE,
                 ), null, null, null)?.use { cursor ->
                     while (cursor.moveToNext() && visited < 10_000) {
+                        currentCoroutineContext().ensureActive()
                         visited++
                         val id = cursor.getString(0) ?: continue
                         val name = cursor.getString(1) ?: id
                         val type = cursor.getString(2)
                         val childPath = if (path.isEmpty()) name else "$path/$name"
-                        if (type == DocumentsContract.Document.MIME_TYPE_DIR) pending.add(id to childPath)
-                        else if (!cursor.isNull(3)) {
+                        if (type == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            if (visitedDirs.add(id)) pending.add(id to childPath)
+                        } else if (!cursor.isNull(3)) {
                             found.add(
                                 FileInsight(
                                     name = name,

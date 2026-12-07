@@ -5,6 +5,8 @@ import android.graphics.BlurMaskFilter
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
 import androidx.compose.foundation.Canvas
@@ -20,6 +22,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -49,10 +52,14 @@ class EventLightOverlayController(private val context: Context) {
     private var lifecycleOwner: OverlayLifecycleOwner? = null
     private var settingsState: androidx.compose.runtime.MutableState<EventLightSettings>? = null
 
-    fun show(settings: EventLightSettings) {
+    fun show(settings: EventLightSettings): Boolean {
+        if (!Settings.canDrawOverlays(context)) {
+            dismiss()
+            return false
+        }
         if (composeView != null) {
             update(settings)
-            return
+            return true
         }
 
         val owner = OverlayLifecycleOwner().also { it.start() }
@@ -74,10 +81,19 @@ class EventLightOverlayController(private val context: Context) {
             }
         }
 
-        windowManager.addView(view, layoutParams())
+        val added = runCatching {
+            windowManager.addView(view, layoutParams())
+            true
+        }.onFailure { error ->
+            Log.w("EventLightOverlay", "Could not attach overlay window", error)
+            owner.destroy()
+        }.getOrDefault(false)
+        if (!added) return false
+
         composeView = view
         lifecycleOwner = owner
         settingsState = state
+        return true
     }
 
     fun update(settings: EventLightSettings) {
@@ -131,6 +147,21 @@ fun EventLightRingCanvas(
     val coreTubeColor = lerp(Color.White, tint, 0.24f).copy(alpha = 0.97f).toArgb()
     val innerFilamentColor = Color.White.copy(alpha = 0.84f).toArgb()
 
+    val density = LocalDensity.current
+    val thicknessPxCached = with(density) { thicknessDp.dp.toPx().coerceAtLeast(2f) }
+    val outerBlur = remember(thicknessPxCached) {
+        BlurMaskFilter((thicknessPxCached * 1.45f).coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
+    }
+    val midBlur = remember(thicknessPxCached) {
+        BlurMaskFilter((thicknessPxCached * 0.65f).coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
+    }
+    val coreBlur = remember(thicknessPxCached) {
+        BlurMaskFilter((thicknessPxCached * 0.20f).coerceAtLeast(0.5f), BlurMaskFilter.Blur.NORMAL)
+    }
+    val innerBlur = remember(thicknessPxCached) {
+        BlurMaskFilter((thicknessPxCached * 0.08f).coerceAtLeast(0.5f), BlurMaskFilter.Blur.NORMAL)
+    }
+
     val outerPaint = remember { createRingPaint() }
     val midPaint = remember { createRingPaint() }
     val corePaint = remember { createRingPaint() }
@@ -140,7 +171,7 @@ fun EventLightRingCanvas(
     Canvas(modifier = modifier) {
         if (size.width <= 0f || size.height <= 0f) return@Canvas
 
-        val thicknessPx = thicknessDp.dp.toPx().coerceAtLeast(2f)
+        val thicknessPx = thicknessPxCached
         val inset = edgeInsetDp.toPx() + thicknessPx * 0.55f
         val maxInset = (size.minDimension * 0.35f).coerceAtLeast(1f)
         val safeInset = inset.coerceAtMost(maxInset)
@@ -159,34 +190,22 @@ fun EventLightRingCanvas(
         // 1. Wide ambient glow
         outerPaint.color = outerGlowColor
         outerPaint.strokeWidth = thicknessPx * 2.15f
-        outerPaint.maskFilter = BlurMaskFilter(
-            (thicknessPx * 1.45f).coerceAtLeast(1f),
-            BlurMaskFilter.Blur.NORMAL,
-        )
+        outerPaint.maskFilter = outerBlur
 
         // 2. Mid bloom halo
         midPaint.color = midBloomColor
         midPaint.strokeWidth = thicknessPx * 1.30f
-        midPaint.maskFilter = BlurMaskFilter(
-            (thicknessPx * 0.65f).coerceAtLeast(1f),
-            BlurMaskFilter.Blur.NORMAL,
-        )
+        midPaint.maskFilter = midBlur
 
         // 3. Incandescent luminous core tube
         corePaint.color = coreTubeColor
         corePaint.strokeWidth = thicknessPx * 0.78f
-        corePaint.maskFilter = BlurMaskFilter(
-            (thicknessPx * 0.20f).coerceAtLeast(0.5f),
-            BlurMaskFilter.Blur.NORMAL,
-        )
+        corePaint.maskFilter = coreBlur
 
         // 4. Inner bright specular filament
         innerPaint.color = innerFilamentColor
         innerPaint.strokeWidth = thicknessPx * 0.36f
-        innerPaint.maskFilter = BlurMaskFilter(
-            (thicknessPx * 0.08f).coerceAtLeast(0.5f),
-            BlurMaskFilter.Blur.NORMAL,
-        )
+        innerPaint.maskFilter = innerBlur
 
         drawIntoCanvas { canvas ->
             val nc = canvas.nativeCanvas

@@ -33,4 +33,7 @@ interface VaultFileDao {
 
     @Query("SELECT fileId FROM vault_files WHERE deletedAtMillis IS NOT NULL")
     suspend fun trashedIds(): List<String>
+
+    @Query("SELECT storedFileName FROM vault_files")
+    suspend fun allStoredFileNames(): List<String>
 }

@@ -71,6 +71,7 @@ class AppMonitorService : Service() {
     private var lastMinimalRedirectAtMillis = 0L
     private val notifiedDailyLimits = mutableSetOf<String>()
     private lateinit var settingsPackage: String
+    @Volatile
     private var lockedPackages = emptySet<String>()
     // Package -> epoch-millis at which its strict timed lock ("focus block")
     // expires. While now < expiry the app is blocked regardless of PIN grants.
@@ -78,8 +79,13 @@ class AppMonitorService : Service() {
     private var focusBlockedPackages = emptyMap<String, Long>()
     @Volatile
     private var enabledAppLimits = emptyMap<String, Int>()
+    @Volatile
     private var biometricEnabled = false
+    @Volatile
     private var lastForegroundPackage: String? = null
+    @Volatile
+    private var lastForegroundClassName: String? = null
+    @Volatile
     private var activeActivityLockPackage: String? = null
     // Guards the usage fields below, which the poll loop writes and the main
     // thread reads through the overlay's isFocusBlocked check.
@@ -96,6 +102,7 @@ class AppMonitorService : Service() {
     private var fastPollUntilMillis = 0L
     // True when the current activity lock is a focus-block countdown (vs a PIN
     // challenge). Lets us re-arm a PIN gate once a block expires on the same app.
+    @Volatile
     private var activeActivityLockIsFocus = false
 
     @Volatile
@@ -189,7 +196,7 @@ class AppMonitorService : Service() {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
         }
-        registerReceiver(sessionResetReceiver, filter)
+        ContextCompat.registerReceiver(this, sessionResetReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     private fun resetLockSession() {
@@ -197,6 +204,8 @@ class AppMonitorService : Service() {
         activeActivityLockPackage = null
         activeActivityLockIsFocus = false
         lastForegroundPackage = null
+        lastForegroundClassName = null
+        mainHandler.post { overlayController.dismiss() }
         synchronized(usageLock) {
             activeForegroundStartedMillis = 0L
             activeForegroundPackageForUsage = null
@@ -204,10 +213,10 @@ class AppMonitorService : Service() {
     }
 
     private fun observeAppLimits() {
-        val repository = (application as DayKitApplication).container.focusAppLimitRepository
-        scope.launch {
-            repository.observeAppLimits()
-                .catch { /* keep current cache */ }
+        val container = (application as DayKitApplication).container
+        scope.launch(Dispatchers.IO) {
+            flow { emitAll(container.focusAppLimitRepository.observeAppLimits()) }
+                .catch { /* keep current cache; DB may be unavailable */ }
                 .collect { limits ->
                     enabledAppLimits = limits.filter { it.enabled }.associate { it.packageName to it.dailyLimitMinutes }
                     focusAppLimitCache.putEnabledLimits(enabledAppLimits)
@@ -215,10 +224,13 @@ class AppMonitorService : Service() {
         }
     }
 
-    // Called from the poll loop and, via the overlay's isFocusBlocked, the main thread.
+    // Called from the poll loop and, via the overlay's isFocusBlocked, background workers.
     private fun getTodayUsageMillis(targetPackage: String, now: Long): Long = synchronized(usageLock) {
         val startOfDay = FocusUsageTracker.getStartOfDayMillis(now)
         if (startOfDay != cachedStartOfDayMillis || now - lastUsageQueryMillis > USAGE_QUERY_INTERVAL_MILLIS) {
+            if (startOfDay != cachedStartOfDayMillis && activeForegroundStartedMillis in 1 until startOfDay) {
+                activeForegroundStartedMillis = startOfDay
+            }
             cachedStartOfDayMillis = startOfDay
             cachedUsageToday = FocusUsageTracker.queryTodayUsageStats(this, now)
             lastUsageQueryMillis = now
@@ -272,10 +284,10 @@ class AppMonitorService : Service() {
     }
 
     private fun observeBiometricSetting() {
-        val repository = (application as DayKitApplication).container.secureSettingRepository
-        scope.launch {
-            repository.observeBoolean(SecureSettingRepository.KEY_BIOMETRIC_ENABLED)
-                .catch { biometricEnabled = false }
+        val container = (application as DayKitApplication).container
+        scope.launch(Dispatchers.IO) {
+            flow { emitAll(container.secureSettingRepository.observeBoolean(SecureSettingRepository.KEY_BIOMETRIC_ENABLED)) }
+                .catch { /* keep cached settingFlagCache value */ }
                 .collect { enabled ->
                     biometricEnabled = enabled == true
                 }
@@ -285,6 +297,14 @@ class AppMonitorService : Service() {
     private fun monitorForegroundApps() {
         scope.launch {
             while (true) {
+                val now = System.currentTimeMillis()
+                // Always check Minimal Focus Mode expiry even while screen is off so timed
+                // sessions finish cleanly on schedule and notify the user.
+                val minimalSnapshot = focusModeStore.snapshot()
+                if (minimalSnapshot.isExpired(now)) {
+                    handleMinimalFocusExpired(minimalSnapshot)
+                }
+
                 // No app can come to the foreground while the screen is off, so skip
                 // the usage-stats query entirely; the saved budget funds the faster
                 // interactive poll below.
@@ -294,25 +314,24 @@ class AppMonitorService : Service() {
                 }
 
                 val foregroundApp = runCatching { detector.currentResumedApp() }.getOrNull()
-                val foregroundPackage = foregroundApp?.packageName
+                val detectedPackage = foregroundApp?.packageName
+                val foregroundPackage = detectedPackage ?: lastForegroundPackage
+                val foregroundClassName = if (detectedPackage != null) {
+                    foregroundApp.className
+                } else {
+                    lastForegroundClassName
+                }
 
-                // A null reading means usage-stats has no recent foreground event to
-                // report — NOT that the current app went to the background. Apps that
-                // sit idle (e.g. watching a reel) stop emitting events, so treating
-                // null as "backgrounded" and clearing the session would re-lock the
-                // app on its next in-app navigation. Skip the tick and keep the last
-                // known foreground package and its unlock grant intact instead.
+                // When UsageStats has no event in the 20s lookback (e.g. watching a video or
+                // reading continuously), fall back to lastForegroundPackage so daily limits,
+                // scheduled routines, Quick Peek expiry, and App Lock TTL still enforce on time.
                 if (foregroundPackage == null) {
-                    // A null can also occur in the brief window right after a switch
-                    // before the resume event lands, so honor an active burst here
-                    // too rather than always idling (which could delay a lock).
-                    val fastPoll = System.currentTimeMillis() < fastPollUntilMillis
+                    val fastPoll = now < fastPollUntilMillis
                     delay(if (fastPoll) FAST_POLL_INTERVAL_MILLIS else IDLE_POLL_INTERVAL_MILLIS)
                     continue
                 }
 
-                if (foregroundPackage != lastForegroundPackage) {
-                    val now = System.currentTimeMillis()
+                if (detectedPackage != null && detectedPackage != lastForegroundPackage) {
                     synchronized(usageLock) {
                         val oldPkg = activeForegroundPackageForUsage
                         if (oldPkg != null) {
@@ -320,26 +339,29 @@ class AppMonitorService : Service() {
                             cachedUsageToday = cachedUsageToday +
                                 (oldPkg to (currentBase + unaccountedForegroundMillis(now)))
                         }
-                        activeForegroundPackageForUsage = foregroundPackage
+                        activeForegroundPackageForUsage = detectedPackage
                         activeForegroundStartedMillis = now
                     }
-                    lastForegroundPackage = foregroundPackage
+                    lastForegroundPackage = detectedPackage
+                    lastForegroundClassName = foregroundApp.className
                     // A switch just happened — poll fast for a short burst so the
                     // lock covers the app immediately, then let the loop settle
                     // back to the idle cadence below.
                     fastPollUntilMillis = now + FAST_POLL_DURATION_MILLIS
-                    if (foregroundPackage == packageName && activeActivityLockPackage != null) {
+                    if (detectedPackage == packageName && activeActivityLockPackage != null) {
                         // Keep the active challenge in front without clearing the target session.
                     } else {
-                        if (foregroundPackage != packageName) {
+                        if (detectedPackage != packageName) {
                             activeActivityLockPackage = null
                             activeActivityLockIsFocus = false
                         }
                         // Evicting (or, in a relaxed re-lock mode, stamping) every other
                         // package's grant is safe here: a real app switch always
                         // surfaces the new package as a resume event.
-                        AppLockSessionManager.onForegroundChanged(foregroundPackage)
+                        AppLockSessionManager.onForegroundChanged(detectedPackage)
                     }
+                } else if (detectedPackage != null) {
+                    lastForegroundClassName = foregroundApp.className
                 }
 
                 // Strict timed lock: while now < expiry the app is blocked no
@@ -351,9 +373,8 @@ class AppMonitorService : Service() {
                 // repository, which would touch the encrypted DB and may be
                 // unavailable here. It also self-corrects if the end alarm was
                 // deferred by Doze, since the window simply stops matching.
-                val now = System.currentTimeMillis()
                 val sessionUntil = focusScheduleCache
-                    .activeWindows()[foregroundPackage]
+                    .activeWindows(now)[foregroundPackage]
                     ?.endMillis
                     ?.takeIf { it > now }
 
@@ -385,11 +406,6 @@ class AppMonitorService : Service() {
                 val focusBlocked = focusBlockUntil != null
                 val isDailyLimitBlock = focusBlockUntil != null && focusBlockUntil == limitUntil
 
-                // Check Minimal Focus Mode expiry & allowlist enforcement.
-                val minimalSnapshot = focusModeStore.snapshot()
-                if (minimalSnapshot.isExpired(now)) {
-                    handleMinimalFocusExpired(minimalSnapshot)
-                }
                 val minimalEnforcing = minimalSnapshot.isEnforcing(now)
 
                 // When a focus block expires, its countdown LockActivity finishes
@@ -410,10 +426,16 @@ class AppMonitorService : Service() {
                     (application as DayKitApplication).container.focusRepository.refreshFocusBlocks()
                 }
 
+                // Safety invariant: never lock or block emergency dialers, in-call UI, system UI,
+                // keyboards, or active calls — even if the user accidentally added one to a block.
+                val isEssentialOrCall = foregroundPackage in essentialFocusPackages ||
+                    FocusEssentialPackages.isInCall(this@AppMonitorService)
+
                 val notBypassed = foregroundPackage != packageName &&
+                    !isEssentialOrCall &&
                     !SamsungSecureFolderSupport.shouldBypassLock(
                         packageName = foregroundPackage,
-                        className = foregroundApp.className,
+                        className = foregroundClassName,
                         settingsPackage = settingsPackage,
                     )
 
@@ -458,31 +480,13 @@ class AppMonitorService : Service() {
         focusBlockUntil: Long? = null,
         isDailyLimit: Boolean = false,
     ) {
-        // A focus block shows a countdown, not a PIN/biometric challenge, so it
-        // must go through the full-screen activity — the overlay is a PIN pad and
-        // biometric cannot end a timer early.
-        if (focusBlockUntil != null) {
-            mainHandler.post { launchActivityLockScreen(packageName, focusBlockUntil, isDailyLimit) }
-            return
+        // Route both focus blocks AND Master PIN/biometric challenges through LockActivity
+        // so Window.setHideOverlayWindows(true) and FLAG_SECURE always protect credential entry
+        // from tapjacking overlays (TYPE_APPLICATION_OVERLAY cannot call setHideOverlayWindows).
+        mainHandler.post {
+            overlayController.dismiss()
+            launchActivityLockScreen(packageName, focusBlockUntil, isDailyLimit)
         }
-        // The overlay is a PIN pad in a system window, where typing a password is
-        // unreliable, so a password credential always gets the full activity.
-        val needsKeyboard = (application as DayKitApplication).container.credentialRepository
-            .credentialKind() == CredentialKind.Password
-        if (biometricEnabled || needsKeyboard) {
-            mainHandler.post { launchActivityLockScreen(packageName) }
-            return
-        }
-        if (packageName != settingsPackage && Settings.canDrawOverlays(this)) {
-            mainHandler.post {
-                overlayController.show(
-                    packageName = packageName,
-                    appLabel = resolveLabel(packageName),
-                )
-            }
-            return
-        }
-        mainHandler.post { launchActivityLockScreen(packageName) }
     }
 
     private fun launchActivityLockScreen(
@@ -495,7 +499,11 @@ class AppMonitorService : Service() {
         activeActivityLockIsFocus = focusBlockUntil != null
         val intent = LockActivity.intent(this, packageName, focusBlockUntil, isDailyLimit)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        startActivity(intent)
+        runCatching { startActivity(intent) }.onFailure { error ->
+            activeActivityLockPackage = null
+            activeActivityLockIsFocus = false
+            Log.w("AppMonitorService", "Could not start LockActivity for $packageName", error)
+        }
     }
 
     private fun launchMinimalFocusRedirect(blockedPackage: String, nowMillis: Long) {
@@ -612,13 +620,18 @@ class AppMonitorService : Service() {
         val builder = Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_reminder)
             .setContentIntent(contentIntent)
-            .addAction(
-                Notification.Action.Builder(
-                    android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_reminder),
-                    "Add reminder",
-                    actionIntent(QuickAction.AddReminder),
-                ).build(),
-            )
+            .apply {
+                // Hide the "Add reminder" shortcut into MainActivity while Minimal Focus Mode is active.
+                if (activeMinimal == null) {
+                    addAction(
+                        Notification.Action.Builder(
+                            android.graphics.drawable.Icon.createWithResource(this@AppMonitorService, R.drawable.ic_reminder),
+                            "Add reminder",
+                            actionIntent(QuickAction.AddReminder),
+                        ).build(),
+                    )
+                }
+            }
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
@@ -660,13 +673,14 @@ class AppMonitorService : Service() {
         private const val NOTIFICATION_CHANNEL_ID = "app_lock_monitor"
         private const val NOTIFICATION_ID = 1001
 
-        fun start(context: Context) {
-            runCatching {
+        fun start(context: Context): Boolean {
+            return runCatching {
                 ContextCompat.startForegroundService(
                     context,
                     Intent(context, AppMonitorService::class.java),
                 )
-            }
+                true
+            }.getOrDefault(false)
         }
 
         fun stop(context: Context) {

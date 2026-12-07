@@ -3,7 +3,9 @@ package com.daykit.core.security
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
+import java.security.InvalidAlgorithmParameterException
 import java.security.KeyStore
+import java.security.ProviderException
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
 import javax.crypto.SecretKey
@@ -59,6 +61,12 @@ class PinHardwareBinding(
         try {
             generate(strongBox = true)
         } catch (_: StrongBoxUnavailableException) {
+            generate(strongBox = false)
+        } catch (_: ProviderException) {
+            // Many OEM StrongBox implementations reject HmacSHA256 with ProviderException;
+            // fall back to TEE hardware-backed Keystore rather than downgrading to software-only.
+            generate(strongBox = false)
+        } catch (_: InvalidAlgorithmParameterException) {
             generate(strongBox = false)
         }
 

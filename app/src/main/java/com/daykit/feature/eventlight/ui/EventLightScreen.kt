@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +63,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.daykit.DayKitApplication
+import com.daykit.core.data.AppPreferences
 import com.daykit.core.designsystem.Spacing
 import com.daykit.core.designsystem.components.AppCard
 import com.daykit.core.designsystem.components.AppListRow
@@ -79,6 +82,7 @@ import com.daykit.feature.eventlight.data.edgeLightTintColor
 import com.daykit.feature.eventlight.service.EventLightRingCanvas
 import com.daykit.feature.eventlight.service.EventLightService
 import com.daykit.feature.widget.EventLightWidgetProvider
+import kotlinx.coroutines.delay
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -91,6 +95,15 @@ fun EventLightScreen(onBack: () -> Unit) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val settings by EventLightStore.rememberSettings()
     var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    val notifyFrontCamera by AppPreferences.rememberPreference(AppPreferences.KEY_NOTIFY_FRONT_CAMERA) {
+        AppPreferences.notifyFrontCamera
+    }
+
+    // Debounce widget bitmap redraws during slider drags so dragging doesn't flood RemoteViews IPC.
+    LaunchedEffect(settings.thicknessDp, settings.colorTemp) {
+        delay(250L)
+        EventLightWidgetProvider.refreshAll(context)
+    }
 
     fun refreshPermission() {
         overlayGranted = Settings.canDrawOverlays(context)
@@ -146,9 +159,11 @@ fun EventLightScreen(onBack: () -> Unit) {
                         text = "Grant permission",
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
-                            try {
+                            runCatching {
+                                (context.applicationContext as? DayKitApplication)
+                                    ?.container?.sensitiveKeyManager?.expectingActivityResult = true
                                 context.startActivity(PermissionIntents.overlaySettings(context))
-                            } catch (_: ActivityNotFoundException) {
+                            }.onFailure {
                                 refreshPermission()
                             }
                         },
@@ -177,14 +192,25 @@ fun EventLightScreen(onBack: () -> Unit) {
                             onCheckedChange = { enabled ->
                                 refreshPermission()
                                 if (enabled && !overlayGranted) return@AppSwitch
-                                EventLightStore.setEnabled(context, enabled)
                                 if (enabled) {
-                                    EventLightService.start(context)
+                                    val started = EventLightService.start(context)
+                                    EventLightStore.setEnabled(context, started)
                                 } else {
+                                    EventLightStore.setEnabled(context, false)
                                     EventLightService.stop(context)
                                 }
                                 EventLightWidgetProvider.refreshAll(context)
                             },
+                        )
+                    },
+                )
+                AppListRow(
+                    headline = "Front camera prompt",
+                    supporting = "Suggest turning on Edge Light when another app opens the front camera",
+                    trailing = {
+                        AppSwitch(
+                            checked = notifyFrontCamera,
+                            onCheckedChange = { AppPreferences.notifyFrontCamera = it },
                         )
                     },
                 )
@@ -205,7 +231,6 @@ fun EventLightScreen(onBack: () -> Unit) {
                             val dp = EVENT_LIGHT_MIN_THICKNESS_DP +
                                 f * (EVENT_LIGHT_MAX_THICKNESS_DP - EVENT_LIGHT_MIN_THICKNESS_DP)
                             EventLightStore.setThickness(context, dp)
-                            EventLightWidgetProvider.refreshAll(context)
                         },
                     )
 
@@ -214,7 +239,6 @@ fun EventLightScreen(onBack: () -> Unit) {
                         value = settings.colorTemp,
                         onValueChange = { temp ->
                             EventLightStore.setColorTemp(context, temp)
-                            EventLightWidgetProvider.refreshAll(context)
                         },
                     )
                 }

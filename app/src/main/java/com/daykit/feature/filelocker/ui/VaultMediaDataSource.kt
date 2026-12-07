@@ -8,6 +8,8 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import com.daykit.feature.filelocker.data.VaultFileRepository
 import kotlinx.coroutines.runBlocking
+import java.io.EOFException
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.SeekableByteChannel
 import kotlin.math.min
@@ -29,44 +31,67 @@ class VaultMediaDataSource(
     private var channel: SeekableByteChannel? = null
     private var uri: Uri? = null
     private var bytesRemaining: Long = 0
+    private var opened = false
 
     override fun open(dataSpec: DataSpec): Long {
         transferInitializing(dataSpec)
         uri = dataSpec.uri
-        val fileId = dataSpec.uri.getQueryParameter(QUERY_FILE_ID)
-            ?: error("Vault media URI missing file id")
+        try {
+            val fileId = dataSpec.uri.getQueryParameter(QUERY_FILE_ID)
+                ?: throw IOException("Vault media URI missing file id")
 
-        val opened = runBlocking { repository.openSeekableChannel(fileId) }
-            ?: error("Vault file not found: $fileId")
-        channel = opened
+            val seekable = runBlocking { repository.openSeekableChannel(fileId) }
+                ?: throw IOException("Vault file not found: $fileId")
+            channel = seekable
 
-        val size = opened.size()
-        opened.position(dataSpec.position)
+            val size = seekable.size()
+            if (dataSpec.position < 0L || dataSpec.position > size) {
+                throw EOFException()
+            }
+            seekable.position(dataSpec.position)
 
-        bytesRemaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
-            dataSpec.length
-        } else {
-            size - dataSpec.position
+            bytesRemaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                min(dataSpec.length, size - dataSpec.position)
+            } else {
+                size - dataSpec.position
+            }
+            if (bytesRemaining < 0) throw EOFException()
+
+            opened = true
+            transferStarted(dataSpec)
+            return bytesRemaining
+        } catch (e: IOException) {
+            closeQuietly()
+            throw e
+        } catch (t: Throwable) {
+            closeQuietly()
+            throw IOException("Failed to open encrypted vault media", t)
         }
-        if (bytesRemaining < 0) throw java.io.EOFException()
-
-        transferStarted(dataSpec)
-        return bytesRemaining
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
-        val channel = channel ?: return C.RESULT_END_OF_INPUT
+        val ch = channel ?: return C.RESULT_END_OF_INPUT
 
         val toRead = min(length.toLong(), bytesRemaining).toInt()
         val byteBuffer = ByteBuffer.wrap(buffer, offset, toRead)
-        val read = channel.read(byteBuffer)
-        if (read <= 0) return C.RESULT_END_OF_INPUT
-
-        bytesRemaining -= read
-        bytesTransferred(read)
-        return read
+        return try {
+            var read = ch.read(byteBuffer)
+            // Tink's SeekableByteChannel can return 0 transiently across chunk boundaries;
+            // loop until bytes arrive or EOF is confirmed instead of truncating playback.
+            while (read == 0 && ch.position() < ch.size()) {
+                read = ch.read(byteBuffer)
+            }
+            if (read <= 0) return C.RESULT_END_OF_INPUT
+            bytesRemaining -= read
+            bytesTransferred(read)
+            read
+        } catch (e: IOException) {
+            throw e
+        } catch (t: Throwable) {
+            throw IOException("Failed to read encrypted vault media", t)
+        }
     }
 
     override fun getUri(): Uri? = uri
@@ -77,8 +102,17 @@ class VaultMediaDataSource(
             channel?.close()
         } finally {
             channel = null
-            transferEnded()
+            if (opened) {
+                opened = false
+                transferEnded()
+            }
         }
+    }
+
+    private fun closeQuietly() {
+        runCatching { channel?.close() }
+        channel = null
+        opened = false
     }
 
     class Factory(

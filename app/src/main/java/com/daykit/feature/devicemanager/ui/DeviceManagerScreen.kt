@@ -38,11 +38,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -60,7 +62,9 @@ import com.daykit.feature.devicemanager.data.DeviceReader
 import com.daykit.feature.devicemanager.data.DeviceSnapshot
 import com.daykit.feature.devicemanager.data.FileInsight
 import com.daykit.feature.devicemanager.data.AppInsight
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun DeviceManagerScreen(
@@ -122,7 +126,11 @@ fun DeviceManagerScreen(
                     Text("Android does not share reliable per-app battery percentages with regular apps. Check your device's Battery usage screen for measured results.", style = MaterialTheme.typography.bodySmall)
                     val batteryIntent = Intent("android.intent.action.POWER_USAGE_SUMMARY")
                     if (batteryIntent.resolveActivity(context.packageManager) != null) {
-                        Button(onClick = { context.startActivity(batteryIntent) }) { Text("Open battery usage") }
+                        Button(onClick = {
+                            onExpectActivityResult()
+                            runCatching { context.startActivity(batteryIntent) }
+                                .onFailure { error = "Couldn't open battery usage on this device." }
+                        }) { Text("Open battery usage") }
                     } else {
                         Text("Open Settings → Battery → Battery usage.", style = MaterialTheme.typography.bodySmall)
                     }
@@ -139,7 +147,11 @@ fun DeviceManagerScreen(
                 if (!data.usageAccess) {
                     Section("App insights") {
                         Text("Allow Usage Access to see least recently used apps and app sizes.")
-                        Button(onClick = { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }) {
+                        Button(onClick = {
+                            onExpectActivityResult()
+                            runCatching { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+                                .onFailure { error = "Couldn't open Usage Access settings." }
+                        }) {
                             Text("Grant Usage Access")
                         }
                     }
@@ -147,14 +159,19 @@ fun DeviceManagerScreen(
                     Section("Most used apps · last 7 days") {
                         if (data.mostUsed.isEmpty()) Text("No usage time is available yet.")
                         Text("Tap an app to open its Android settings.", style = MaterialTheme.typography.bodySmall)
-                        val maxTime = data.mostUsed.firstOrNull()?.foregroundMillis7d ?: 1L
+                        val maxTime = (data.mostUsed.firstOrNull()?.foregroundMillis7d ?: 1L).coerceAtLeast(1L)
                         data.mostUsed.forEachIndexed { index, app ->
                             AppBarRow(
                                 rank = index + 1,
                                 app = app,
                                 detail = formatDuration(app.foregroundMillis7d),
                                 fraction = app.foregroundMillis7d.toFloat() / maxTime,
-                                onManage = { openAppInfo(context, app.packageName) },
+                                onManage = {
+                                    onExpectActivityResult()
+                                    if (!openAppInfo(context, app.packageName)) {
+                                        error = "Couldn't open settings for ${app.name}."
+                                    }
+                                },
                             )
                         }
                     }
@@ -163,20 +180,35 @@ fun DeviceManagerScreen(
                         CountField(leastCount, { leastCount = it }, data.leastUsed.size)
                         data.leastUsed.take(leastCount.toIntOrNull()?.coerceAtLeast(1) ?: 10).forEachIndexed { index, app ->
                             val whenUsed = if (app.lastUsed == 0L) "No recent use" else DateUtils.getRelativeTimeSpanString(app.lastUsed).toString()
-                            AppRow(index + 1, app, whenUsed, onManage = { openAppInfo(context, app.packageName) })
+                            AppRow(
+                                rank = index + 1,
+                                app = app,
+                                detail = whenUsed,
+                                onManage = {
+                                    onExpectActivityResult()
+                                    if (!openAppInfo(context, app.packageName)) {
+                                        error = "Couldn't open settings for ${app.name}."
+                                    }
+                                },
+                            )
                         }
                     }
                     Section("Largest apps") {
                         if (data.largestApps.isEmpty()) Text("App sizes are unavailable on this device.")
                         CountField(largestCount, { largestCount = it }, data.largestApps.size)
-                        val maxSize = data.largestApps.firstOrNull()?.bytes ?: 1L
+                        val maxSize = (data.largestApps.firstOrNull()?.bytes ?: 1L).coerceAtLeast(1L)
                         data.largestApps.take(largestCount.toIntOrNull()?.coerceAtLeast(1) ?: 10).forEachIndexed { index, app ->
                             AppBarRow(
                                 rank = index + 1,
                                 app = app,
                                 detail = Formatter.formatFileSize(context, app.bytes ?: 0),
                                 fraction = (app.bytes ?: 0).toFloat() / maxSize,
-                                onManage = { openAppInfo(context, app.packageName) },
+                                onManage = {
+                                    onExpectActivityResult()
+                                    if (!openAppInfo(context, app.packageName)) {
+                                        error = "Couldn't open settings for ${app.name}."
+                                    }
+                                },
                             )
                         }
                     }
@@ -192,10 +224,12 @@ fun DeviceManagerScreen(
                             file = file,
                             size = Formatter.formatFileSize(context, file.bytes),
                             onOpen = {
+                                onExpectActivityResult()
                                 runCatching { openFile(context, file) }
                                     .onFailure { error = "Couldn't open ${file.name}." }
                             },
                             onShare = {
+                                onExpectActivityResult()
                                 runCatching { shareFile(context, file) }
                                     .onFailure { error = "Couldn't share ${file.name}." }
                             },
@@ -217,7 +251,10 @@ fun DeviceManagerScreen(
             onConfirm = {
                 fileToDelete = null
                 scope.launch {
-                    runCatching { DocumentsContract.deleteDocument(context.contentResolver, file.uri) }
+                    val outcome = withContext(Dispatchers.IO) {
+                        runCatching { DocumentsContract.deleteDocument(context.contentResolver, file.uri) }
+                    }
+                    outcome
                         .onSuccess { deleted ->
                             if (deleted) {
                                 files = files?.filterNot { it.uri == file.uri }
@@ -272,8 +309,12 @@ private fun AppRow(
     onManage: () -> Unit,
 ) {
     val context = LocalContext.current
-    val icon = remember(app.packageName) {
-        runCatching { context.packageManager.getApplicationIcon(app.packageName).toBitmap(48, 48).asImageBitmap() }.getOrNull()
+    val icon by produceState<ImageBitmap?>(initialValue = null, key1 = app.packageName) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                context.packageManager.getApplicationIcon(app.packageName).toBitmap(48, 48).asImageBitmap()
+            }.getOrNull()
+        }
     }
     Row(
         Modifier
@@ -283,7 +324,9 @@ private fun AppRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("$rank.", style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(28.dp))
-        if (icon != null) Image(icon, contentDescription = null, modifier = Modifier.size(36.dp))
+        val bmp = icon
+        if (bmp != null) Image(bmp, contentDescription = null, modifier = Modifier.size(36.dp))
+        else Spacer(Modifier.size(36.dp))
         Spacer(Modifier.width(Spacing.sm))
         Column(Modifier.weight(1f)) {
             Text(app.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
@@ -348,12 +391,14 @@ private fun FileRow(
     }
 }
 
-private fun openAppInfo(context: android.content.Context, packageName: String) {
-    context.startActivity(
-        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-            data = Uri.fromParts("package", packageName, null)
-        },
-    )
+private fun openAppInfo(context: android.content.Context, packageName: String): Boolean {
+    return runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", packageName, null)
+            },
+        )
+    }.isSuccess
 }
 
 private fun openFile(context: android.content.Context, file: FileInsight) {

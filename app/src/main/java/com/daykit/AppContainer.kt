@@ -2,6 +2,11 @@ package com.daykit
 
 import android.content.Context
 import android.net.Uri
+import androidx.core.content.edit
+import androidx.work.WorkManager
+import com.daykit.core.data.AppPreferences
+import com.daykit.core.designsystem.background.CustomWallpaper
+import com.daykit.feature.habit.reminder.HabitReminderScheduler
 import com.daykit.navigation.QuickActionRequest
 import kotlinx.coroutines.flow.MutableStateFlow
 import com.daykit.core.backup.BackupCrypto
@@ -105,9 +110,11 @@ class AppContainer(context: Context) {
      * user-confirmed reset.
      */
     fun resetAllLocalData() {
+        runCatching { WorkManager.getInstance(appContext).cancelAllWork() }
         runCatching { if (database.isOpen) database.close() }
         appContext.deleteDatabase("daykit_secure.db")
         runCatching { DatabasePassphraseProvider(appContext, keyStoreCrypto).clear() }
+        runCatching { keyStoreCrypto.deleteKey() }
         runCatching { sensitiveKeyManager.clearAll() }
         runCatching { biometricUnlockManager.clear() }
         runCatching { credentialRepository.clear() }
@@ -118,7 +125,17 @@ class AppContainer(context: Context) {
         runCatching { focusScheduleCache.clear() }
         runCatching { focusAppLimitCache.clear() }
         runCatching { settingFlagCache.clear() }
+        runCatching { AppPreferences.clearAll() }
+        runCatching { appContext.getSharedPreferences("focus_short_video", Context.MODE_PRIVATE).edit(commit = true) { clear() } }
+        runCatching { appContext.getSharedPreferences("event_light_prefs", Context.MODE_PRIVATE).edit(commit = true) { clear() } }
+        runCatching { com.daykit.feature.weather.WeatherPrefs.clearAll(appContext) }
+        runCatching { com.daykit.feature.dailywidgets.DeviceStepCounter.clearAll(appContext) }
+        runCatching { com.daykit.feature.dailywidgets.DailyWidgetDataProvider.clearCache() }
+        runCatching { CustomWallpaper.delete(appContext) }
         runCatching { File(appContext.filesDir, "vault").deleteRecursively() }
+        runCatching { File(appContext.filesDir, "wallpaper").deleteRecursively() }
+        runCatching { File(appContext.cacheDir, "editor-share").deleteRecursively() }
+        runCatching { File(appContext.cacheDir, "image-share").deleteRecursively() }
     }
 
     val secureSettingRepository: SecureSettingRepository by lazy {
@@ -161,15 +178,24 @@ class AppContainer(context: Context) {
             cipher = sessionValueCipher,
             onSaved = keyExpiryReminders::onSaved,
             onRemoved = keyExpiryReminders::onRemoved,
+            unlockedFlow = sensitiveKeyManager.unlockedFlow,
         )
     }
 
     val expenseRepository: ExpenseRepository by lazy {
-        ExpenseRepository(database.expenseDao())
+        ExpenseRepository(
+            dao = database.expenseDao(),
+            isBillDismissed = AppPreferences::isBillOccurrenceDismissed,
+            markBillDismissed = AppPreferences::markBillOccurrenceDismissed,
+        )
     }
 
     val secureNoteRepository: SecureNoteRepository by lazy {
-        SecureNoteRepository(database.secureNoteDao(), sessionValueCipher)
+        SecureNoteRepository(
+            dao = database.secureNoteDao(),
+            cipher = sessionValueCipher,
+            unlockedFlow = sensitiveKeyManager.unlockedFlow,
+        )
     }
 
     val habitRepository: HabitRepository by lazy {
@@ -199,6 +225,7 @@ class AppContainer(context: Context) {
             dao = database.vaultFileDao(),
             streamingCrypto = VaultStreamingCrypto(),
             cipher = sessionValueCipher,
+            unlockedFlow = sensitiveKeyManager.unlockedFlow,
         )
     }
 
@@ -209,7 +236,10 @@ class AppContainer(context: Context) {
                 KeyStoreBackupContributor(keyStoreRepository),
                 ExpenseBackupContributor(expenseRepository),
                 SecureNoteBackupContributor(secureNoteRepository),
-                HabitBackupContributor(habitRepository),
+                HabitBackupContributor(habitRepository) { importedHabits ->
+                    val scheduler = HabitReminderScheduler(appContext)
+                    importedHabits.forEach(scheduler::schedule)
+                },
                 DayflowBackupContributor(dayflowRepository) {
                     com.daykit.feature.widget.updateDayflowWidgets(appContext)
                 },

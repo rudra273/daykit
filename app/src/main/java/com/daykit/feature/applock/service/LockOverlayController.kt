@@ -2,6 +2,8 @@ package com.daykit.feature.applock.service
 
 import android.content.Context
 import android.graphics.PixelFormat
+import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
 import androidx.compose.foundation.layout.Box
@@ -50,8 +52,12 @@ class LockOverlayController(
     private var lifecycleOwner: OverlayLifecycleOwner? = null
     private var showingPackageName: String? = null
 
-    fun show(packageName: String, appLabel: String) {
-        if (showingPackageName == packageName && composeView != null) return
+    fun show(packageName: String, appLabel: String, biometricEnabled: Boolean = false): Boolean {
+        if (!Settings.canDrawOverlays(context)) {
+            dismiss()
+            return false
+        }
+        if (showingPackageName == packageName && composeView != null) return true
         dismiss()
 
         val owner = OverlayLifecycleOwner().also { it.start() }
@@ -66,27 +72,38 @@ class LockOverlayController(
                         packageName = packageName,
                         appLabel = appLabel,
                         credentialRepository = credentialRepository,
+                        isFocusBlocked = isFocusBlocked,
                         onUnlocked = {
-                            // A focus-blocked app never routes to the overlay, but
-                            // guard anyway so a PIN grant can't open it if it did.
-                            if (!isFocusBlocked(packageName)) {
-                                AppLockSessionManager.allow(packageName)
-                            }
+                            AppLockSessionManager.allow(packageName)
                             dismiss()
                         },
-                        onBiometric = {
-                            dismiss()
-                            onBiometricRequested(packageName)
+                        onBlockedDismiss = { dismiss() },
+                        onBiometric = if (biometricEnabled) {
+                            {
+                                dismiss()
+                                onBiometricRequested(packageName)
+                            }
+                        } else {
+                            null
                         },
                     )
                 }
             }
         }
 
-        windowManager.addView(view, layoutParams())
+        val added = runCatching {
+            windowManager.addView(view, layoutParams())
+            true
+        }.onFailure { error ->
+            Log.w("LockOverlay", "Could not attach overlay window", error)
+            owner.destroy()
+        }.getOrDefault(false)
+        if (!added) return false
+
         composeView = view
         lifecycleOwner = owner
         showingPackageName = packageName
+        return true
     }
 
     fun dismiss() {
@@ -117,26 +134,35 @@ private fun OverlayLockContent(
     packageName: String,
     appLabel: String,
     credentialRepository: CredentialRepository,
+    isFocusBlocked: (String) -> Boolean,
     onUnlocked: () -> Unit,
-    onBiometric: () -> Unit,
+    onBlockedDismiss: () -> Unit,
+    onBiometric: (() -> Unit)?,
 ) {
     val scope = rememberCoroutineScope()
     val pinLength = remember { credentialRepository.pinLength() }
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var verifying by remember { mutableStateOf(false) }
 
     fun submit() {
-        if (pin.length < pinLength) return
+        if (verifying || pin.length < pinLength) return
         val candidate = pin
+        verifying = true
         scope.launch {
-            val result = withContext(Dispatchers.Default) {
-                credentialRepository.verify(candidate.toCharArray())
-            }
-            if (result is PinVerifyResult.Success) {
-                onUnlocked()
-            } else {
-                pin = ""
-                error = result.errorMessageOrNull()
+            try {
+                val result = withContext(Dispatchers.Default) {
+                    credentialRepository.verify(candidate.toCharArray())
+                }
+                if (result is PinVerifyResult.Success) {
+                    val blocked = withContext(Dispatchers.IO) { isFocusBlocked(packageName) }
+                    if (blocked) onBlockedDismiss() else onUnlocked()
+                } else {
+                    pin = ""
+                    error = result.errorMessageOrNull()
+                }
+            } finally {
+                verifying = false
             }
         }
     }

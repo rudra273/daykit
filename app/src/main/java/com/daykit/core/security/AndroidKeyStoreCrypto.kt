@@ -71,6 +71,11 @@ class AndroidKeyStoreCrypto(
     /** True when a usable Keystore entry already exists (no side effects). */
     fun hasKey(): Boolean = runCatching { existingKey() != null }.getOrDefault(false)
 
+    /** Removes the Keystore entry during a full reset so an invalidated key cannot break recovery. */
+    fun deleteKey() {
+        runCatching { keyStore.deleteEntry(keyAlias) }
+    }
+
     private fun existingKey(): SecretKey? {
         return runCatching {
             (keyStore.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry)?.secretKey

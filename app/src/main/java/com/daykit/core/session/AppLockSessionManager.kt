@@ -1,5 +1,6 @@
 package com.daykit.core.session
 
+import android.os.SystemClock
 import com.daykit.core.data.AppLockRelock
 import java.util.concurrent.ConcurrentHashMap
 
@@ -13,6 +14,16 @@ object AppLockSessionManager {
     private const val GRANT_TTL_MILLIS = 5 * 60_000L
 
     /**
+     * Monotonic uptime clock immune to wall-clock rollback on Android devices;
+     * falls back to [System.currentTimeMillis] in local JVM unit tests where
+     * [SystemClock.elapsedRealtime] is unmocked.
+     */
+    internal fun monotonicNow(): Long {
+        val elapsed = runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
+        return if (elapsed > 0L) elapsed else System.currentTimeMillis()
+    }
+
+    /**
      * The user's re-lock choice, mirrored from AppPreferences by DayKitApplication
      * so the monitor service never reads prefs on its polling loop. Screen-off
      * always clears every grant (AppMonitorService.resetLockSession) whatever
@@ -24,13 +35,13 @@ object AppLockSessionManager {
     fun allow(packageName: String) {
         temporaryAccess[packageName] = AccessGrant(
             windowId = null,
-            grantedAtMillis = System.currentTimeMillis(),
+            grantedAtMillis = monotonicNow(),
         )
     }
 
     fun isAllowed(packageName: String): Boolean {
         val grant = temporaryAccess[packageName] ?: return false
-        if (grant.isExpired(System.currentTimeMillis())) {
+        if (grant.isExpired(monotonicNow())) {
             temporaryAccess.remove(packageName)
             return false
         }
@@ -50,7 +61,7 @@ object AppLockSessionManager {
      * every other package's grant is evicted; in the relaxed modes they are only
      * stamped with when the user left, so a quick return doesn't re-challenge.
      */
-    fun onForegroundChanged(foregroundPackage: String?, nowMillis: Long = System.currentTimeMillis()) {
+    fun onForegroundChanged(foregroundPackage: String?, nowMillis: Long = monotonicNow()) {
         if (relock == AppLockRelock.OnLeave) {
             keepOnly(foregroundPackage)
             return

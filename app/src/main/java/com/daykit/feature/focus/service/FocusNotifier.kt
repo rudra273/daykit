@@ -62,14 +62,19 @@ object FocusNotifier {
         label: String,
         started: Boolean,
         startMillis: Long,
+        needsTapToActivate: Boolean = false,
     ) {
-        if (!AppPreferences.notifyFocusLimits) return
+        if (!AppPreferences.notifyFocusLimits && !needsTapToActivate) return
         val name = label.ifBlank { "Focus routine" }
-        val title = if (started) "$name started" else "$name ended"
-        val body = if (started) {
-            "Scheduled app blocking is now active."
-        } else {
-            "Your scheduled focus window has finished."
+        val title = when {
+            needsTapToActivate -> "Tap to start $name"
+            started -> "$name started"
+            else -> "$name ended"
+        }
+        val body = when {
+            needsTapToActivate -> "Android delayed background start. Open DayKit to activate blocking."
+            started -> "Scheduled app blocking is now active."
+            else -> "Your scheduled focus window has finished."
         }
         val edge = if (started) "start" else "end"
         DayKitNotificationCenter.recordAsync(
@@ -147,13 +152,20 @@ object FocusNotifier {
             Intent(appContext, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val publicNotification = NotificationCompat.Builder(appContext, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_reminder)
+            .setContentTitle("DayKit")
+            .setContentText("Focus update")
+            .build()
         val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_reminder)
             .setContentTitle(title)
             .setContentText(body)
             .setContentIntent(openIntent)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotification)
             .build()
         runCatching {
             NotificationManagerCompat.from(appContext).notify(notificationId, notification)

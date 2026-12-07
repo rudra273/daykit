@@ -75,7 +75,17 @@ class FocusScheduleCache(context: Context) {
                     .put(KEY_STRICT, armed.strict),
             )
         }
-        prefs.edit(commit = true) { putString(KEY_ARMED, array.toString()) }
+        val cutoff = System.currentTimeMillis() - ENDED_EARLY_RETENTION_MS
+        val retainedEnded = prefs.getStringSet(KEY_ENDED_EARLY, emptySet()).orEmpty()
+            .filter { entry ->
+                val startMs = entry.substringAfterLast(':', "").toLongOrNull() ?: 0L
+                startMs >= cutoff
+            }
+            .toSet()
+        prefs.edit(commit = true) {
+            putString(KEY_ARMED, array.toString())
+            putStringSet(KEY_ENDED_EARLY, retainedEnded)
+        }
     }
 
     /**
@@ -97,12 +107,19 @@ class FocusScheduleCache(context: Context) {
         }
     }
 
+    fun isEndedEarly(scheduleId: String, startMillis: Long): Boolean {
+        val token = "$scheduleId:$startMillis"
+        return token in prefs.getStringSet(KEY_ENDED_EARLY, emptySet()).orEmpty()
+    }
+
     /**
      * Marks a Normal session as ended early so its window stops matching before
      * [ArmedSchedule.endMillis]. Recorded per occurrence (`scheduleId` + start)
      * so the next occurrence of the same schedule is unaffected.
      */
     fun markEndedEarly(scheduleId: String, startMillis: Long) {
+        val ended = prefs.getStringSet(KEY_ENDED_EARLY, emptySet()).orEmpty().toMutableSet()
+        ended.add("$scheduleId:$startMillis")
         val updated = getArmed().map { armed ->
             if (armed.scheduleId == scheduleId && armed.startMillis == startMillis) {
                 armed.copy(endMillis = System.currentTimeMillis())
@@ -110,6 +127,7 @@ class FocusScheduleCache(context: Context) {
                 armed
             }
         }
+        prefs.edit(commit = true) { putStringSet(KEY_ENDED_EARLY, ended) }
         putArmed(updated)
     }
 
@@ -120,6 +138,8 @@ class FocusScheduleCache(context: Context) {
     private companion object {
         const val PREFS_NAME = "focus_schedule_cache"
         const val KEY_ARMED = "armed"
+        const val KEY_ENDED_EARLY = "ended_early"
+        const val ENDED_EARLY_RETENTION_MS = 48L * 60L * 60L * 1000L
         const val KEY_SCHEDULE_ID = "scheduleId"
         const val KEY_GROUP_ID = "groupId"
         const val KEY_LABEL = "label"

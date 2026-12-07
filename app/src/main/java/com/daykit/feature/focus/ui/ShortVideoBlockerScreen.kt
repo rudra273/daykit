@@ -5,10 +5,12 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.net.Uri
 import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -102,7 +104,9 @@ internal class ShortVideoUiState(
     val serviceEnabled: Boolean,
     val consent: Boolean,
     val rules: List<ShortVideoRule>,
+    val packageName: String,
     val onOpenDisclosure: () -> Unit,
+    val onLaunchIntent: (Intent) -> Unit,
     val onSelectTarget: (ShortVideoRule) -> Unit,
 ) {
     val ready: Boolean get() = serviceEnabled && consent
@@ -196,7 +200,16 @@ internal fun rememberShortVideoUiState(
         serviceEnabled = serviceEnabled,
         consent = consent,
         rules = rules,
+        packageName = context.packageName,
         onOpenDisclosure = { showDisclosure = true },
+        onLaunchIntent = { intent ->
+            onOpeningSettings(true)
+            runCatching { context.startActivity(intent) }
+                .onFailure {
+                    onOpeningSettings(false)
+                    Toast.makeText(context, R.string.short_video_settings_error, Toast.LENGTH_SHORT).show()
+                }
+        },
         onSelectTarget = { rule ->
             if (!serviceEnabled || !consent) {
                 showDisclosure = true
@@ -224,6 +237,15 @@ internal fun LazyListScope.shortVideoTabItems(
             ShortVideoSetupCard(
                 serviceEnabled = state.serviceEnabled,
                 onEnableClick = state.onOpenDisclosure,
+                onOpenAppInfo = {
+                    runCatching {
+                        val intent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", state.packageName, null),
+                        )
+                        state.onLaunchIntent(intent)
+                    }
+                },
             )
         }
     }
@@ -304,8 +326,11 @@ private fun ShortVideoHeroCard(state: ShortVideoUiState) {
 private fun ShortVideoSetupCard(
     serviceEnabled: Boolean,
     onEnableClick: () -> Unit,
+    onOpenAppInfo: () -> Unit,
 ) {
     val accent = MaterialTheme.extendedColors.accents.pink
+    val muted = MaterialTheme.extendedColors.textMuted
+    val divider = MaterialTheme.extendedColors.divider
     AppCard(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = stringResource(R.string.short_video_setup_title),
@@ -317,20 +342,85 @@ private fun ShortVideoSetupCard(
         Text(
             text = stringResource(R.string.short_video_setup_steps),
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.extendedColors.textMuted,
+            color = muted,
         )
         Spacer(Modifier.height(Spacing.md))
-        Row(
+
+        // Visual breadcrumb preview matching what users actually see inside Android Settings
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.extendedColors.inputField, MaterialTheme.shapes.small)
-                .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
-            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-            verticalAlignment = Alignment.CenterVertically,
+                .clip(MaterialTheme.shapes.medium)
+                .background(MaterialTheme.extendedColors.inputField)
+                .border(0.5.dp, divider, MaterialTheme.shapes.medium)
+                .padding(Spacing.md),
+            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
         ) {
-            SetupStepChip(number = 1, text = "Allow in Accessibility", accent = accent, modifier = Modifier.weight(1f))
-            SetupStepChip(number = 2, text = "Set limit or block", accent = accent, modifier = Modifier.weight(1f))
+            Text(
+                text = "Settings  ›  Accessibility  ›  Installed apps",
+                style = MaterialTheme.typography.labelSmall,
+                color = muted,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.small)
+                    .background(MaterialTheme.extendedColors.card)
+                    .padding(horizontal = Spacing.md, vertical = Spacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    AccentIconTile(
+                        icon = Icons.Rounded.SlowMotionVideo,
+                        accent = accent,
+                        size = 28.dp,
+                        iconSize = 16.dp,
+                    )
+                    Column {
+                        Text(
+                            text = stringResource(R.string.short_video_blocker_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Tap to switch ON",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accent,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(accent.asAccentContainer())
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "ON",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = accent,
+                    )
+                }
+            }
         }
+
+        Spacer(Modifier.height(Spacing.md))
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            SetupStepRow(number = 1, text = stringResource(R.string.short_video_step_1), accent = accent)
+            SetupStepRow(number = 2, text = stringResource(R.string.short_video_step_2), accent = accent)
+            SetupStepRow(number = 3, text = stringResource(R.string.short_video_step_3), accent = accent)
+            SetupStepRow(number = 4, text = stringResource(R.string.short_video_step_4), accent = accent)
+        }
+
         Spacer(Modifier.height(Spacing.md))
         PrimaryButton(
             text = stringResource(
@@ -340,23 +430,42 @@ private fun ShortVideoSetupCard(
             modifier = Modifier.fillMaxWidth(),
             onClick = onEnableClick,
         )
+        if (!serviceEnabled) {
+            Spacer(Modifier.height(Spacing.sm))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.short_video_restricted_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = muted,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onOpenAppInfo) {
+                    Text(stringResource(R.string.short_video_open_app_info))
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun SetupStepChip(
+private fun SetupStepRow(
     number: Int,
     text: String,
     accent: Color,
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
     ) {
         Box(
             modifier = Modifier
+                .padding(top = 1.dp)
                 .size(20.dp)
                 .background(accent.asAccentContainer(), CircleShape),
             contentAlignment = Alignment.Center,
@@ -370,10 +479,9 @@ private fun SetupStepChip(
         }
         Text(
             text = text,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
     }
 }

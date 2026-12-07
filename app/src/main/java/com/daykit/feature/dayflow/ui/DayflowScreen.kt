@@ -50,12 +50,16 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -129,12 +133,27 @@ fun DayflowScreen(container: AppContainer, onBack: (() -> Unit)?) {
     val errors = rememberErrorReporter()
     val zone = remember { ZoneId.systemDefault() }
 
-    val today = remember { LocalDate.now() }
+    var today by remember { mutableStateOf(LocalDate.now()) }
     val tomorrow = remember(today) { today.plusDays(1) }
     val yesterday = remember(today) { today.minusDays(1) }
     val stripDates = remember(today) { (-5L..1L).map { today.plusDays(it) } }
 
     var selectedDateStr by rememberSaveable { mutableStateOf(today.toString()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val nowDate = LocalDate.now()
+                if (nowDate != today) {
+                    val wasOnOldToday = selectedDateStr == today.toString()
+                    today = nowDate
+                    if (wasOnOldToday) selectedDateStr = nowDate.toString()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val selectedDate = remember(selectedDateStr) {
         runCatching { LocalDate.parse(selectedDateStr) }.getOrElse { today }
     }
@@ -223,7 +242,7 @@ fun DayflowScreen(container: AppContainer, onBack: (() -> Unit)?) {
     var journalTitleDraft by rememberSaveable(selectedDateStr) { mutableStateOf("") }
     var journalBodyDraft by rememberSaveable(selectedDateStr) { mutableStateOf("") }
     var journalDirty by rememberSaveable(selectedDateStr) { mutableStateOf(false) }
-    var journalLoadedDate by remember { mutableStateOf<String?>(null) }
+    var journalLoadedDate by rememberSaveable { mutableStateOf<String?>(null) }
     var journalSavedBanner by remember(selectedDateStr) { mutableStateOf(false) }
 
     LaunchedEffect(selectedDateStr, selectedDay) {
@@ -782,12 +801,16 @@ fun DayflowScreen(container: AppContainer, onBack: (() -> Unit)?) {
 
                     DayflowTab.Journal -> {
                         item(key = "journal-editor") {
+                            val hasSavedJournal = !selectedDay?.journal.isNullOrBlank() ||
+                                !selectedDay?.journalTitle.isNullOrBlank()
                             JournalEditorCard(
                                 selectedDate = selectedDate,
                                 today = today,
                                 moodEmoji = selectedDay?.mood.orEmpty(),
                                 titleDraft = journalTitleDraft,
                                 bodyDraft = journalBodyDraft,
+                                hasSavedEntry = hasSavedJournal,
+                                dirty = journalDirty,
                                 saved = journalSavedBanner,
                                 onTitleChange = {
                                     journalTitleDraft = it
@@ -1812,8 +1835,8 @@ private fun HydrationHighlightCard(
     onOpenDetail: () -> Unit,
 ) {
     val cyan = MaterialTheme.extendedColors.accents.cyan
-    val goal = waterActivity.dailyGoal ?: 2500.0
-    val progress = (todayTotal / goal).toFloat().coerceIn(0f, 1f)
+    val goal = waterActivity.dailyGoal?.takeIf { it.isFinite() && it > 0.0 } ?: 2500.0
+    val progress = (todayTotal / goal).toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
     val percent = (progress * 100).toInt()
 
     AppCard(
@@ -1944,8 +1967,11 @@ private fun ActivityTrackerGridCard(
     val status = remember(activity, allLogs, today) {
         ActivityInsights.trackerStatusLine(activity, allLogs, today, Money::format)
     }
-    val goalProgress = if (activity.dailyGoal != null && activity.dailyGoal > 0.0) {
-        (ActivityInsights.dailySum(allLogs, activity.id, selectedDate) / activity.dailyGoal).toFloat().coerceIn(0f, 1f)
+    val goalProgress = if (activity.dailyGoal != null && activity.dailyGoal.isFinite() && activity.dailyGoal > 0.0) {
+        (ActivityInsights.dailySum(allLogs, activity.id, selectedDate) / activity.dailyGoal)
+            .toFloat()
+            .takeIf { it.isFinite() }
+            ?.coerceIn(0f, 1f) ?: 0f
     } else null
 
     AppCard(
@@ -2013,6 +2039,8 @@ private fun JournalEditorCard(
     moodEmoji: String,
     titleDraft: String,
     bodyDraft: String,
+    hasSavedEntry: Boolean,
+    dirty: Boolean,
     saved: Boolean,
     onTitleChange: (String) -> Unit,
     onBodyChange: (String) -> Unit,
@@ -2073,9 +2101,10 @@ private fun JournalEditorCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
         ) {
+            val clearingSaved = hasSavedEntry && titleDraft.isBlank() && bodyDraft.isBlank()
             PrimaryButton(
-                text = "Save entry",
-                enabled = titleDraft.isNotBlank() || bodyDraft.isNotBlank(),
+                text = if (clearingSaved) "Clear entry" else "Save entry",
+                enabled = titleDraft.isNotBlank() || bodyDraft.isNotBlank() || (clearingSaved && dirty),
                 onClick = onSave,
             )
             if (saved) {

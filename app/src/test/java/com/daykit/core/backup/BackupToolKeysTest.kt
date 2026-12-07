@@ -7,22 +7,36 @@ import org.junit.Test
 
 class BackupToolKeysTest {
     @Test
-    fun newUtilityTogglesAreIndependentAndDefaultOff() {
+    fun optionalTogglesAreIndependentAndDefaultOff() {
         val defaults = includedBackupToolKeys(false, false, false)
-        val additions = listOf(BackupToolKeys.REMINDERS, BackupToolKeys.APP_LOCK, BackupToolKeys.EVENT_LIGHT, BackupToolKeys.APP_PREFERENCES)
-        for (mask in 0 until 16) {
-            val flags = (0..3).map { mask and (1 shl it) != 0 }
-            val actual = includedBackupToolKeys(false, false, false, flags[0], flags[1], flags[2], flags[3])
+        val additions = listOf(
+            BackupToolKeys.REMINDERS,
+            BackupToolKeys.APP_LOCK,
+            BackupToolKeys.EVENT_LIGHT,
+            BackupToolKeys.APP_PREFERENCES,
+            BackupToolKeys.DAYFLOW,
+            BackupToolKeys.FOCUS,
+        )
+        for (mask in 0 until 64) {
+            val flags = (0..5).map { mask and (1 shl it) != 0 }
+            val actual = includedBackupToolKeys(
+                includeExpenses = false,
+                includeHabits = false,
+                includeVault = false,
+                includeReminders = flags[0],
+                includeAppLock = flags[1],
+                includeEventLight = flags[2],
+                includeAppPreferences = flags[3],
+                includeDayflow = flags[4],
+                includeFocus = flags[5],
+            )
             assertEquals(defaults + additions.filterIndexed { index, _ -> flags[index] }, actual)
         }
         additions.forEach { assertFalse(it in defaults) }
     }
 
     @Test
-    fun unconditionalToolsAreAlwaysIncluded() {
-        // Even with every optional toggle off, the tools the user cannot
-        // reconstruct are present. Focus blocks join them because losing one on
-        // restore hands back an app the user locked themselves out of on purpose.
+    fun coreEncryptedToolsAreAlwaysIncluded() {
         val keys = includedBackupToolKeys(
             includeExpenses = false,
             includeHabits = false,
@@ -30,7 +44,7 @@ class BackupToolKeysTest {
         )
 
         assertEquals(
-            setOf(BackupToolKeys.KEY_STORE, BackupToolKeys.NOTES, BackupToolKeys.FOCUS, BackupToolKeys.DAYFLOW),
+            setOf(BackupToolKeys.KEY_STORE, BackupToolKeys.NOTES),
             keys,
         )
     }
@@ -55,11 +69,13 @@ class BackupToolKeysTest {
     }
 
     @Test
-    fun allThreeTogglesOnIncludesEverything() {
+    fun corePlusOptionalTogglesIncludeSelectedTools() {
         val keys = includedBackupToolKeys(
             includeExpenses = true,
             includeHabits = true,
             includeVault = true,
+            includeDayflow = true,
+            includeFocus = true,
         )
 
         assertEquals(

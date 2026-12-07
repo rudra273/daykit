@@ -3,6 +3,7 @@ package com.daykit.feature.applock.domain
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -11,9 +12,22 @@ class InstalledAppProvider(
 ) {
     @Volatile
     private var cachedApps: List<InstalledApp>? = null
+    @Volatile
+    private var cachedAtElapsedMs: Long = 0L
 
-    suspend fun loadLaunchableApps(): List<InstalledApp> = withContext(Dispatchers.IO) {
-        cachedApps?.let { return@withContext it }
+    fun invalidate() {
+        cachedApps = null
+        cachedAtElapsedMs = 0L
+    }
+
+    suspend fun loadLaunchableApps(forceRefresh: Boolean = false): List<InstalledApp> = withContext(Dispatchers.IO) {
+        val now = runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
+        if (!forceRefresh) {
+            val current = cachedApps
+            if (current != null && now - cachedAtElapsedMs < CACHE_TTL_MS) {
+                return@withContext current
+            }
+        }
 
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_ALL)
@@ -29,6 +43,13 @@ class InstalledAppProvider(
             .distinctBy { it.packageName }
             .sortedBy { it.label.lowercase() }
             .toList()
-            .also { cachedApps = it }
+            .also {
+                cachedApps = it
+                cachedAtElapsedMs = now
+            }
+    }
+
+    private companion object {
+        const val CACHE_TTL_MS = 60_000L
     }
 }

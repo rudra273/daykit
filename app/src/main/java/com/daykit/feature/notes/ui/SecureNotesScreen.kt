@@ -361,14 +361,16 @@ private fun NoteCard(
         contentPadding = PaddingValues(Spacing.md),
     ) {
         if (previewImage != null) {
-            val bitmap = remember(previewImage.imageId) {
-                android.graphics.BitmapFactory
-                    .decodeByteArray(previewImage.bytes, 0, previewImage.bytes.size)
-                    ?.asImageBitmap()
+            var bitmap by remember(previewImage.imageId) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+            LaunchedEffect(previewImage.imageId) {
+                bitmap = withContext(Dispatchers.Default) {
+                    decodeSampledByteArray(previewImage.bytes, maxEdgePx = 480)?.asImageBitmap()
+                }
             }
-            if (bitmap != null) {
+            val loaded = bitmap
+            if (loaded != null) {
                 androidx.compose.foundation.Image(
-                    bitmap = bitmap,
+                    bitmap = loaded,
                     contentDescription = null,
                     contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                     modifier = Modifier
@@ -542,15 +544,21 @@ private fun NoteEditorPage(
     val cleanContentFor = { content.ifBlank { " " } }
     val labelsString = { selectedLabels.sorted().joinToString(", ") }
 
-    // Ensures the note is saved and returns its id (creates it if new).
-    suspend fun ensureNoteId(): String {
-        persistedNoteId?.let { existing ->
-            repository.updateNote(existing, cleanTitleFor(), cleanContentFor(), labelsString())
-            return existing
+    // Ensures the note is saved under saveMutex so image attach never races autosave.
+    suspend fun ensureNoteId(): String = withContext(NonCancellable) {
+        saveMutex.withLock {
+            val snapshot = Triple(title, content, selectedLabels)
+            val existing = persistedNoteId
+            if (existing != null) {
+                repository.updateNote(existing, cleanTitleFor(), cleanContentFor(), labelsString())
+                lastSaved = snapshot
+                return@withLock existing
+            }
+            val newId = repository.addNote(cleanTitleFor(), cleanContentFor(), labelsString())
+            persistedNoteId = newId
+            lastSaved = snapshot
+            newId
         }
-        val newId = repository.addNote(cleanTitleFor(), cleanContentFor(), labelsString())
-        persistedNoteId = newId
-        return newId
     }
 
     val imagePicker = rememberLauncherForActivityResult(
@@ -560,11 +568,13 @@ private fun NoteEditorPage(
             onResultRequiresUnlock {
                 errors.launchGuarded("Couldn't attach that image.") {
                     val bytes = withContext(Dispatchers.IO) { decodeImageBytes(context, uri) }
-                    if (bytes != null) {
-                        val noteId = ensureNoteId()
-                        repository.addImage(noteId, bytes)
-                        images = repository.getImages(noteId)
+                    if (bytes == null) {
+                        errors.show("Could not decode that image.")
+                        return@launchGuarded
                     }
+                    val noteId = ensureNoteId()
+                    repository.addImage(noteId, bytes)
+                    images = repository.getImages(noteId)
                 }
             }
         }
@@ -715,8 +725,11 @@ private fun EditorImageThumbnail(
     image: com.daykit.feature.notes.data.SecureNoteImage,
     onDelete: () -> Unit,
 ) {
-    val bitmap = remember(image.imageId) {
-        android.graphics.BitmapFactory.decodeByteArray(image.bytes, 0, image.bytes.size)?.asImageBitmap()
+    var bitmap by remember(image.imageId) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    LaunchedEffect(image.imageId) {
+        bitmap = withContext(Dispatchers.Default) {
+            decodeSampledByteArray(image.bytes, maxEdgePx = 320)?.asImageBitmap()
+        }
     }
     Box(
         modifier = Modifier
@@ -724,9 +737,10 @@ private fun EditorImageThumbnail(
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.extendedColors.inputField),
     ) {
-        if (bitmap != null) {
+        val loaded = bitmap
+        if (loaded != null) {
             androidx.compose.foundation.Image(
-                bitmap = bitmap,
+                bitmap = loaded,
                 contentDescription = "Note image",
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -765,13 +779,34 @@ private fun decodeImageBytes(
             val largest = maxOf(w, h)
             if (largest > maxDimension) {
                 val scale = maxDimension.toFloat() / largest
-                decoder.setTargetSize((w * scale).toInt(), (h * scale).toInt())
+                decoder.setTargetSize(
+                    (w * scale).toInt().coerceAtLeast(1),
+                    (h * scale).toInt().coerceAtLeast(1),
+                )
             }
         }
         val stream = java.io.ByteArrayOutputStream()
         bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, stream)
         bitmap.recycle()
         stream.toByteArray()
+    }.getOrNull()
+}
+
+private fun decodeSampledByteArray(bytes: ByteArray, maxEdgePx: Int): android.graphics.Bitmap? {
+    return runCatching {
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxEdgePx) {
+            sample *= 2
+        }
+        android.graphics.BitmapFactory.decodeByteArray(
+            bytes,
+            0,
+            bytes.size,
+            android.graphics.BitmapFactory.Options().apply { inSampleSize = sample },
+        )
     }.getOrNull()
 }
 

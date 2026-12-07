@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -62,8 +64,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -132,9 +136,9 @@ fun NotificationBellButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val unreadCount by remember(container) {
-        container.notificationRepository.observeUnreadCount().catch { emit(0) }
-    }.collectAsStateWithLifecycle(initialValue = 0)
+    val activeNotifications by remember(container) {
+        container.notificationRepository.observeActive().catch { emit(emptyList()) }
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val reminders by remember(container) {
         container.reminderRepository.observeReminders().catch { emit(emptyList()) }
     }.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -146,48 +150,74 @@ fun NotificationBellButton(
             delay(60_000L - nowMillis % 60_000L)
         }
     }
-    val dueReminders = remember(reminders, nowMillis) {
-        reminders.count { !it.completed && !it.paused && it.dueAtMillis() <= nowMillis }
+    val unreadNotifications = remember(activeNotifications) {
+        activeNotifications.filter { it.readAtMillis == null }
     }
-    val totalBadge = unreadCount + dueReminders
+    val unreadReminderIds = remember(unreadNotifications) {
+        unreadNotifications.mapNotNull { entity ->
+            val key = entity.dedupeKey ?: return@mapNotNull null
+            if (key.startsWith("reminder:")) key.removePrefix("reminder:").substringBefore(':') else null
+        }.toSet()
+    }
+    val unrecordedDueReminders = remember(reminders, unreadReminderIds, nowMillis) {
+        reminders.count {
+            !it.completed && !it.paused &&
+                it.dueAtMillis() <= nowMillis &&
+                it.reminderId !in unreadReminderIds
+        }
+    }
+    val totalBadge = unreadNotifications.size + unrecordedDueReminders
 
-    IconButton(
-        onClick = onClick,
-        modifier = modifier.semantics {
-            contentDescription = if (totalBadge > 0) {
-                "Notifications, $totalBadge unread"
-            } else {
-                "Notifications"
-            }
-        },
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        IconButton(
+            onClick = onClick,
+            modifier = Modifier.semantics {
+                contentDescription = if (totalBadge > 0) {
+                    "Notifications, $totalBadge unread"
+                } else {
+                    "Notifications"
+                }
+            },
+        ) {
             Icon(
                 imageVector = if (totalBadge > 0) Icons.Rounded.Notifications else Icons.Rounded.NotificationsNone,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurface,
             )
-            if (totalBadge > 0) {
+        }
+        if (totalBadge > 0) {
+            // Anchor relative to the 24dp icon outside IconButton so the 40dp circular
+            // IconButton clip cannot slice the badge, and wider counts ("9+") grow outward.
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clearAndSetSemantics {},
+            ) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = 5.dp, y = (-4).dp)
+                        .align(Alignment.TopStart)
+                        .offset(x = 13.dp, y = (-3).dp)
+                        .wrapContentSize(align = Alignment.TopStart, unbounded = true)
+                        .defaultMinSize(minWidth = 15.dp, minHeight = 15.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.extendedColors.danger)
-                        .padding(horizontal = if (totalBadge > 9) 4.dp else 0.dp)
-                        .size(
-                            width = if (totalBadge > 9) 20.dp else 16.dp,
-                            height = 16.dp,
-                        ),
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = if (totalBadge > 9) "9+" else totalBadge.toString(),
                         color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        lineHeight = 10.sp,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 11.sp,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        ),
                         maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -468,7 +498,7 @@ fun NotificationsScreen(
                                         minutes = if (habit.goalType == HabitGoalType.Time) habit.targetMinutes.coerceAtLeast(1) else 0,
                                         progressCount = if (habit.goalType == HabitGoalType.Count) habit.targetCount.coerceAtLeast(1) else 0,
                                         completed = true,
-                                        note = "",
+                                        note = null,
                                     )
                                     errors.show("${habit.name} checked in")
                                 }

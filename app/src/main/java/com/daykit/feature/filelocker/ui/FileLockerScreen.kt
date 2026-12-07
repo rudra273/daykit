@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,6 +65,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -113,6 +115,7 @@ fun FileLockerScreen(
     val selectedIds = remember { mutableStateListOf<String>() }
     var working by remember { mutableStateOf(false) }
     var pendingExportIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingShareConfirm by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var previewItem by remember { mutableStateOf<FileLockerPreviewItem?>(null) }
     var showTrash by remember { mutableStateOf(false) }
 
@@ -125,19 +128,10 @@ fun FileLockerScreen(
         scope.launch { snackbarHostState.showSnackbar(text) }
     }
 
-    previewItem?.let { item ->
-        FileLockerPreviewScreen(
-            item = item,
-            repository = repository,
-            onBack = { previewItem = null },
-        )
-        return
+    // Drop selections that no longer exist outside composition.
+    LaunchedEffect(files) {
+        selectedIds.removeAll { id -> files.none { it.fileId == id } }
     }
-
-    BackHandler(enabled = selectionMode) { selectedIds.clear() }
-
-    // Drop selections that no longer exist.
-    selectedIds.removeAll { id -> files.none { it.fileId == id } }
 
     val exportFolderLauncher = rememberLauncherForActivityResult(DestinationFolderPickerContract()) { destinationUri ->
         if (destinationUri == null) {
@@ -206,15 +200,27 @@ fun FileLockerScreen(
         }
     }
 
-    // Media shared into the app ("share to DayKit"): consume and import once.
+    // Media shared into the app ("share to DayKit"): ask for confirmation before encrypting & moving.
     LaunchedEffect(Unit) {
         container.pendingVaultShares.collect { shared ->
             if (shared.isNotEmpty()) {
                 container.pendingVaultShares.value = emptyList()
-                importUris(shared)
+                pendingShareConfirm = shared
             }
         }
     }
+
+    val activePreview = previewItem
+    if (activePreview != null) {
+        FileLockerPreviewScreen(
+            item = activePreview,
+            repository = repository,
+            onBack = { previewItem = null },
+        )
+        return
+    }
+
+    BackHandler(enabled = selectionMode) { selectedIds.clear() }
 
     val totalBytes = remember(files) { files.sumOf { it.sizeBytes } }
 
@@ -434,6 +440,40 @@ fun FileLockerScreen(
             },
         )
     }
+
+    if (pendingShareConfirm.isNotEmpty()) {
+        val count = pendingShareConfirm.size
+        AlertDialog(
+            onDismissRequest = { pendingShareConfirm = emptyList() },
+            containerColor = MaterialTheme.extendedColors.card,
+            shape = MaterialTheme.shapes.large,
+            title = { Text("Add to File Vault?", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Text(
+                    text = "Encrypt $count shared ${if (count == 1) "file" else "files"} into your File Vault? " +
+                        "If Android permits, the original copy will be removed from Gallery after encryption.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.extendedColors.textMuted,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val toImport = pendingShareConfirm
+                        pendingShareConfirm = emptyList()
+                        container.sensitiveKeyManager.runWhenUnlocked { importUris(toImport) }
+                    },
+                ) {
+                    Text("Encrypt")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingShareConfirm = emptyList() }) {
+                    Text("Cancel", color = MaterialTheme.extendedColors.textMuted)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -613,8 +653,17 @@ private fun LaunchedEffectThumb(
         if (!file.isImage) return@LaunchedEffect
         val bitmap = withContext(Dispatchers.IO) {
             runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 repository.openDecryptedStream(file.fileId)?.use { input ->
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                    BitmapFactory.decodeStream(input, null, bounds)
+                }
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                var sample = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 360) {
+                    sample *= 2
+                }
+                repository.openDecryptedStream(file.fileId)?.use { input ->
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
                     BitmapFactory.decodeStream(input, null, opts)?.asImageBitmap()
                 }
             }.getOrNull()
@@ -671,15 +720,22 @@ private suspend fun exportFiles(
     val destinationDocumentUri = DocumentsContract.buildDocumentUriUsingTree(destinationTreeUri, treeDocumentId)
     var exported = 0
     files.forEach { file ->
+        var outputUri: Uri? = null
+        var ok = false
         runCatching {
-            val outputUri = DocumentsContract.createDocument(
+            val created = DocumentsContract.createDocument(
                 resolver,
                 destinationDocumentUri,
                 file.mimeType.ifBlank { "application/octet-stream" },
                 file.name,
             ) ?: return@runCatching
-            val out = resolver.openOutputStream(outputUri) ?: return@runCatching
-            if (repository.exportTo(file.fileId, out)) exported += 1
+            outputUri = created
+            val out = resolver.openOutputStream(created) ?: return@runCatching
+            ok = repository.exportTo(file.fileId, out)
+            if (ok) exported += 1
+        }
+        if (!ok && outputUri != null) {
+            runCatching { DocumentsContract.deleteDocument(resolver, outputUri!!) }
         }
     }
     return exported

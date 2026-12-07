@@ -113,19 +113,26 @@ fun DnsManagerScreen(
     }
 
     fun copyDns(hostname: String, label: String) {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText(label, hostname))
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        if (clipboard == null) {
+            snack("Clipboard unavailable on this device.")
+            return
+        }
+        clipboard.setPrimaryClip(ClipData.newPlainText("DayKit DNS", hostname))
         snack("$label copied — paste it into Private DNS.")
     }
 
     fun openPrivateDnsSettings() {
+        (context.applicationContext as? com.daykit.DayKitApplication)
+            ?.container?.sensitiveKeyManager?.expectingActivityResult = true
         val text = if (context.openSettings(PRIVATE_DNS_SETTINGS_ACTION)) {
             "Private DNS settings opened."
         } else if (context.openSettings(Settings.ACTION_WIRELESS_SETTINGS)) {
             "Network settings opened. Look for Private DNS."
-        } else {
-            context.openSettings(Settings.ACTION_SETTINGS)
+        } else if (context.openSettings(Settings.ACTION_SETTINGS)) {
             "Settings opened. Search for Private DNS."
+        } else {
+            "Couldn't open Android Settings on this device."
         }
         snack(text)
     }
@@ -261,17 +268,25 @@ fun DnsManagerScreen(
                             }
                         }
                         Spacer(Modifier.height(Spacing.md))
+                        val customDnsValid = isValidPrivateDnsHost(customDns)
+                        val customDnsError = customDns.isNotBlank() && !customDnsValid
                         AppTextField(
                             value = customDns,
-                            onValueChange = { customDns = it.trim() },
+                            onValueChange = { customDns = it.trim().lowercase() },
                             placeholder = "dns.example.com",
                             label = "Provider hostname",
+                            isError = customDnsError,
+                            supportingText = if (customDnsError) {
+                                "Enter a valid hostname (e.g. dns.example.com), not a URL or IP address."
+                            } else {
+                                null
+                            },
                         )
                         Spacer(Modifier.height(Spacing.md))
                         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                             SecondaryButton(
                                 text = "Copy",
-                                enabled = customDns.isNotBlank(),
+                                enabled = customDnsValid,
                                 leadingIcon = {
                                     Icon(
                                         Icons.Rounded.ContentCopy,
@@ -426,6 +441,21 @@ private fun ProviderCard(
             }
         }
     }
+}
+
+private val DNS_LABEL_REGEX = Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+private val IPV4_REGEX = Regex("^\\d{1,3}(?:\\.\\d{1,3}){3}$")
+
+/** Validates an RFC-1123 Private DNS (DoT) hostname — Android requires a domain name, not an IP or URL. */
+internal fun isValidPrivateDnsHost(host: String): Boolean {
+    val trimmed = host.trim().lowercase()
+    if (trimmed.isEmpty() || trimmed.length > 253 || '.' !in trimmed || IPV4_REGEX.matches(trimmed)) {
+        return false
+    }
+    val labels = trimmed.split('.')
+    if (labels.size < 2) return false
+    if (labels.last().length < 2 || labels.last().all { it.isDigit() }) return false
+    return labels.all { DNS_LABEL_REGEX.matches(it) }
 }
 
 private fun Context.openSettings(action: String): Boolean {

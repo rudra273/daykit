@@ -31,6 +31,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -40,12 +42,14 @@ import com.daykit.core.data.AppPreferences
 import com.daykit.core.data.SecureSettingRepository
 import com.daykit.core.permissions.AppLockPermissionChecker
 import com.daykit.core.permissions.AppLockPermissionState
+import com.daykit.core.security.KeyUnavailableException
 import com.daykit.core.security.LockGracePeriod
 import com.daykit.core.security.BiometricAuthenticator
 import com.daykit.core.security.PinVerifyResult
 import com.daykit.core.security.errorMessageOrNull
 import com.daykit.core.security.label
 import com.daykit.core.security.unlockWithMasterPin
+import com.daykit.core.util.SensitiveClipboard
 import com.daykit.core.designsystem.DayKitTheme
 import com.daykit.core.designsystem.Spacing
 import com.daykit.core.designsystem.components.LoadingIndicator
@@ -74,7 +78,15 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
-        handleShareIntent(intent)
+        if (container.credentialRepository.isHardwareKeyMissing() && container.storageFailure.value == null) {
+            container.storageFailure.value = KeyUnavailableException(
+                "The device hardware key protecting your PIN is no longer available.",
+                null,
+            )
+        }
+        if (savedInstanceState == null) {
+            handleShareIntent(intent)
+        }
         val pendingAction = if (savedInstanceState == null) intent?.action
             else savedInstanceState.getString("pending_quick_action")
         handleQuickAction(pendingAction)
@@ -110,8 +122,9 @@ class MainActivity : FragmentActivity() {
     }
 
     /**
-     * "Share to DayKit" from Gallery/other apps: stash the shared media URIs so
-     * the file vault imports them once the user is past the unlock gate.
+     * "Share to DayKit" from Gallery/other apps: stash ONLY `content://` media URIs
+     * so the file vault prompts the user before importing once past the unlock gate.
+     * Rejects `file://` and other schemes to prevent app-private file theft (CWE-610).
      */
     private fun handleShareIntent(intent: Intent?) {
         val uris = when (intent?.action) {
@@ -122,7 +135,7 @@ class MainActivity : FragmentActivity() {
                     .orEmpty()
                     .filterNotNull()
             else -> return
-        }
+        }.filter { it.scheme == "content" }
         if (uris.isNotEmpty()) container.pendingVaultShares.value = uris
     }
 
@@ -223,52 +236,50 @@ private fun DayKitApp(
     val biometricAuthenticator = remember(activity) { BiometricAuthenticator(activity) }
 
     var credentialReady by remember { mutableStateOf(container.credentialRepository.hasCredential()) }
-    // MSK unlock state for the sensitive tools. Starts from the manager (unlocked
-    // right after onboarding init), and is wiped whenever the app is backgrounded.
-    var sensitiveUnlocked by remember { mutableStateOf(container.sensitiveKeyManager.isUnlocked()) }
+    // Observe reactive unlock state from SensitiveKeyManager so screen-off and grace-timer
+    // wipes immediately raise the lock gate without waiting for ON_RESUME.
+    val sensitiveUnlocked by container.sensitiveKeyManager.unlockedFlow.collectAsStateWithLifecycle()
     var unlockPin by remember { mutableStateOf("") }
     var unlockError by remember { mutableStateOf<String?>(null) }
+    var verifyingPin by remember { mutableStateOf(false) }
     var permissions by remember { mutableStateOf(AppLockPermissionChecker.check(context)) }
+    var permissionsOnboardingDone by remember {
+        mutableStateOf(AppPreferences.permissionsOnboardingDone || permissions.allGranted)
+    }
     var biometricMessage by remember { mutableStateOf<String?>(null) }
     var biometricPreferenceLoaded by remember { mutableStateOf(false) }
     var biometricEnabled by remember { mutableStateOf<Boolean?>(null) }
     var biometricAttemptedForLock by remember { mutableStateOf(false) }
-    var preserveContentForActivityResult by remember { mutableStateOf(false) }
+    var activityResumed by remember { mutableStateOf(false) }
     var screenshotProtection by remember { mutableStateOf(true) }
     var lockedApps by remember { mutableStateOf(emptyList<LockedApp>()) }
 
     DisposableEffect(lifecycleOwner) {
-        // ON_STOP fires when the user leaves, during rotation, and for external
-        // activities such as file pickers. Every non-configuration stop starts
-        // the user's lock grace window (LockGracePeriod); once it elapses the key
-        // is wiped and picker work waits behind the unlock gate. Screen-off and
-        // task removal still wipe immediately.
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
-                    // Before activity results are delivered, so a result arriving
-                    // after the window elapsed is held behind the gate.
                     container.sensitiveKeyManager.onForegrounded()
-                    sensitiveUnlocked = container.sensitiveKeyManager.isUnlocked()
                 }
                 Lifecycle.Event.ON_RESUME -> {
+                    activityResumed = true
                     container.sensitiveKeyManager.expectingActivityResult = false
+                    SensitiveClipboard.clearIfExpired(context)
                     permissions = AppLockPermissionChecker.check(context)
-                    // Reflect any wipe that happened while backgrounded so the
-                    // gate re-shows.
-                    sensitiveUnlocked = container.sensitiveKeyManager.isUnlocked()
+                    if (permissions.allGranted && !permissionsOnboardingDone) {
+                        AppPreferences.permissionsOnboardingDone = true
+                        permissionsOnboardingDone = true
+                    }
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    activityResumed = false
                 }
                 Lifecycle.Event.ON_STOP -> {
+                    activityResumed = false
                     if (activity.isChangingConfigurations) return@LifecycleEventObserver
-                    // Preserve the screen only to receive its pending result.
-                    // The grace window applies while a picker is open, too.
-                    preserveContentForActivityResult =
-                        container.sensitiveKeyManager.expectingActivityResult
                     val graceSeconds = LockGracePeriod.sanitize(
                         container.settingFlagCache.getInt(SecureSettingRepository.KEY_LOCK_GRACE_SECONDS),
                     )
                     container.sensitiveKeyManager.onBackgrounded(graceSeconds)
-                    sensitiveUnlocked = container.sensitiveKeyManager.isUnlocked()
                 }
                 else -> {}
             }
@@ -304,7 +315,12 @@ private fun DayKitApp(
 
     LaunchedEffect(Unit) {
         val repository = withContext(Dispatchers.IO) {
-            container.secureSettingRepository
+            runCatching { container.secureSettingRepository }.getOrNull()
+        }
+        if (repository == null) {
+            biometricEnabled = false
+            biometricPreferenceLoaded = true
+            return@LaunchedEffect
         }
         repository
             .observeBoolean(SecureSettingRepository.KEY_BIOMETRIC_ENABLED)
@@ -319,7 +335,10 @@ private fun DayKitApp(
     }
 
     LaunchedEffect(Unit) {
-        container.secureSettingRepository
+        val repository = withContext(Dispatchers.IO) {
+            runCatching { container.secureSettingRepository }.getOrNull()
+        } ?: return@LaunchedEffect
+        repository
             .observeBoolean(SecureSettingRepository.KEY_SCREENSHOT_PROTECTION)
             .catch { screenshotProtection = true }
             .collect { enabled -> screenshotProtection = enabled != false }
@@ -327,16 +346,16 @@ private fun DayKitApp(
 
     LaunchedEffect(Unit) {
         val repository = withContext(Dispatchers.IO) {
-            container.appLockRepository
-        }
+            runCatching { container.appLockRepository }.getOrNull()
+        } ?: return@LaunchedEffect
         repository
             .observeLockedApps()
             .catch { lockedApps = emptyList() }
             .collect { apps -> lockedApps = apps }
     }
 
-    LaunchedEffect(permissions.allGranted, credentialReady, lockedApps.size) {
-        if (permissions.allGranted && credentialReady) {
+    LaunchedEffect(permissions.usageAccess, credentialReady, lockedApps.size) {
+        if (permissions.usageAccess && credentialReady) {
             AppMonitorService.start(context)
         }
     }
@@ -392,7 +411,6 @@ private fun DayKitApp(
                 ) {
                     unlockPin = ""
                     unlockError = null
-                    sensitiveUnlocked = true
                     container.sensitiveKeyManager.resumePendingUnlockActions()
                 } else {
                     unlockError = "Fingerprint unlock failed. Use your master PIN."
@@ -402,10 +420,10 @@ private fun DayKitApp(
         )
     }
 
-    LaunchedEffect(sensitiveUnlocked, biometricEnabled) {
+    LaunchedEffect(sensitiveUnlocked, biometricEnabled, activityResumed, permissionsOnboardingDone) {
         if (sensitiveUnlocked) {
             biometricAttemptedForLock = false
-        } else if (credentialReady && permissions.allGranted &&
+        } else if (activityResumed && credentialReady && permissionsOnboardingDone &&
             biometricEnabled == true && !biometricAttemptedForLock
         ) {
             biometricAttemptedForLock = true
@@ -438,25 +456,26 @@ private fun DayKitApp(
             },
             onUnlock = {
                 val pin = unlockPin
-                if (pin.isNotEmpty()) scope.launch {
-                    val result = withContext(Dispatchers.Default) {
-                        // The shared verifier enforces lockout before key derivation,
-                        // and a verifier left stale by an interrupted PIN change heals.
-                        unlockWithMasterPin(
-                            container.credentialRepository,
-                            container.sensitiveKeyManager,
-                            pin,
-                        )
-                    }
-                    if (result is PinVerifyResult.Success && container.sensitiveKeyManager.isUnlocked()) {
-                        unlockPin = ""
-                        unlockError = null
-                        sensitiveUnlocked = true
-                        container.sensitiveKeyManager.resumePendingUnlockActions()
-                    } else {
-                        unlockPin = ""
-                        unlockError = result.errorMessageOrNull(credentialKind)
-                            ?: "Wrong ${credentialKind.label}"
+                if (pin.isNotEmpty() && !verifyingPin) {
+                    verifyingPin = true
+                    scope.launch {
+                        val result = withContext(Dispatchers.Default) {
+                            unlockWithMasterPin(
+                                container.credentialRepository,
+                                container.sensitiveKeyManager,
+                                pin,
+                            )
+                        }
+                        verifyingPin = false
+                        if (result is PinVerifyResult.Success && container.sensitiveKeyManager.isUnlocked()) {
+                            unlockPin = ""
+                            unlockError = null
+                            container.sensitiveKeyManager.resumePendingUnlockActions()
+                        } else {
+                            unlockPin = ""
+                            unlockError = result.errorMessageOrNull(credentialKind)
+                                ?: "Wrong ${credentialKind.label}"
+                        }
                     }
                 }
             },
@@ -472,13 +491,12 @@ private fun DayKitApp(
             onCredentialReady = { pin, kind ->
                 scope.launch {
                     withContext(Dispatchers.Default) {
-                        // Save the PIN credential AND create the sensitive-data key,
-                        // wrapped by this PIN. Both derive from the same PIN chars;
-                        // read them before saveCredential wipes its copy.
-                        container.credentialRepository.saveCredential(pin.toCharArray(), kind)
+                        // Initialize the wrapped MSK BEFORE persisting the verifier so an
+                        // interrupted first run can never leave credentialReady == true with
+                        // an uninitialized MSK.
                         container.sensitiveKeyManager.initialize(pin.toCharArray())
+                        container.credentialRepository.saveCredential(pin.toCharArray(), kind)
                     }
-                    sensitiveUnlocked = true
                     credentialReady = true
                 }
             },
@@ -486,9 +504,8 @@ private fun DayKitApp(
 
         !biometricPreferenceLoaded -> StartupLoadingScreen()
 
-        // Onboarding may have been backgrounded after the PIN was created but
-        // before biometric enrollment. Restore the MSK before enrollment.
-        !sensitiveUnlocked && !preserveContentForActivityResult -> unlockGate()
+        // During onboarding (before biometric choice is stored), restore the MSK first.
+        !sensitiveUnlocked && biometricEnabled == null -> unlockGate()
 
         biometricEnabled == null -> BiometricSetupScreen(
             canUseBiometric = biometricAuthenticator.canAuthenticate(),
@@ -534,26 +551,46 @@ private fun DayKitApp(
             },
         )
 
-        !permissions.allGranted -> PermissionGrantScreen(
+        !permissionsOnboardingDone && !permissions.allGranted -> PermissionGrantScreen(
             permissions = permissions,
             onRefresh = { permissions = AppLockPermissionChecker.check(context) },
+            onExpectActivityResult = { container.sensitiveKeyManager.expectingActivityResult = true },
+            onContinue = {
+                AppPreferences.permissionsOnboardingDone = true
+                permissionsOnboardingDone = true
+            },
         )
 
         else -> Box {
+            // Keep RootScaffold mounted across auto-lock so the nav stack, unsaved drafts,
+            // and pending ActivityResultLauncher callbacks survive backgrounding.
             RootScaffold(
                 activity = activity,
                 container = container,
                 lockedCount = lockedApps.size,
                 onAppLockSelectionChanged = {
                     permissions = AppLockPermissionChecker.check(context)
-                    if (permissions.allGranted) {
+                    if (permissions.usageAccess) {
                         AppMonitorService.start(context)
                     }
                 },
             )
             if (!sensitiveUnlocked) {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    unlockGate()
+                // Host the unlock gate in a top-most full-screen Dialog window so no open
+                // ModalBottomSheet or secondary Dialog can ever render above the lock screen,
+                // and pointer/focus/back events cannot reach RootScaffold underneath.
+                Dialog(
+                    onDismissRequest = {},
+                    properties = DialogProperties(
+                        usePlatformDefaultWidth = false,
+                        dismissOnBackPress = false,
+                        dismissOnClickOutside = false,
+                        decorFitsSystemWindows = false,
+                    ),
+                ) {
+                    Surface(modifier = Modifier.fillMaxSize()) {
+                        unlockGate()
+                    }
                 }
             }
         }

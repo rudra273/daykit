@@ -32,7 +32,7 @@ class DatabasePassphraseProvider(
 
         val passphrase = ByteArray(PASSPHRASE_BYTES).also(SecureRandom()::nextBytes)
         val payload = keyStoreCrypto.encrypt(passphrase, AAD)
-        prefs.edit {
+        prefs.edit(commit = true) {
             putString(KEY_CIPHERTEXT, payload.ciphertext.encodeBase64())
             putString(KEY_IV, payload.iv.encodeBase64())
         }
@@ -46,7 +46,7 @@ class DatabasePassphraseProvider(
      * encrypted under the old passphrase and becomes garbage once this is called.
      */
     fun clear() {
-        prefs.edit {
+        prefs.edit(commit = true) {
             remove(KEY_CIPHERTEXT)
             remove(KEY_IV)
         }

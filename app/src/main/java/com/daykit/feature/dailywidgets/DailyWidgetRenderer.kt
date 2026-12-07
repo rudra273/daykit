@@ -10,6 +10,7 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import com.daykit.core.util.TimeFormat
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -29,6 +30,48 @@ import kotlin.math.sin
  *  - Android Home Screen AppWidgets
  */
 object DailyWidgetRenderer {
+
+    private val sansLight: Typeface by lazy { Typeface.create("sans-serif-light", Typeface.NORMAL) }
+    private val sansRegular: Typeface by lazy { Typeface.create("sans-serif", Typeface.NORMAL) }
+    private val sansMedium: Typeface by lazy { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+    private val sansBold: Typeface by lazy { Typeface.create("sans-serif", Typeface.BOLD) }
+    private val monoRegular: Typeface by lazy { Typeface.create("monospace", Typeface.NORMAL) }
+    private val monoBold: Typeface by lazy { Typeface.create("monospace", Typeface.BOLD) }
+
+    private class Scratch {
+        val clipPath = Path()
+        val workPath = Path()
+        val rect1 = RectF()
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val cal: Calendar = Calendar.getInstance()
+        val date = Date()
+        var lastBlurRadius = -1f
+        var lastBlurFilter: BlurMaskFilter? = null
+
+        fun blurFilter(radius: Float): BlurMaskFilter {
+            val safe = radius.coerceAtLeast(1f)
+            if (kotlin.math.abs(lastBlurRadius - safe) > 0.5f || lastBlurFilter == null) {
+                lastBlurRadius = safe
+                lastBlurFilter = BlurMaskFilter(safe, BlurMaskFilter.Blur.NORMAL)
+            }
+            return lastBlurFilter!!
+        }
+    }
+
+    private val scratchLocal = object : ThreadLocal<Scratch>() {
+        override fun initialValue(): Scratch = Scratch()
+    }
+
+    private fun scratch(): Scratch = scratchLocal.get()!!
+
+    private fun ellipsize(text: String, paint: Paint, maxWidth: Float): String {
+        if (maxWidth <= 0f || paint.measureText(text) <= maxWidth) return text
+        var end = text.length
+        while (end > 1 && paint.measureText("${text.substring(0, end)}…") > maxWidth) {
+            end--
+        }
+        return "${text.substring(0, end)}…"
+    }
 
     /**
      * Draws a frosted/liquid glass specular rim + subtle inner glow around [rect].
@@ -86,10 +129,12 @@ object DailyWidgetRenderer {
         val minDim = min(w, h)
         val cr = minDim * 0.22f
         val isWide = (w / h.coerceAtLeast(1f)) >= 1.38f
+        val sc = scratch()
 
         canvas.save()
-        val clip = Path().apply { addRoundRect(rect, cr, cr, Path.Direction.CW) }
-        canvas.clipPath(clip)
+        sc.clipPath.reset()
+        sc.clipPath.addRoundRect(rect, cr, cr, Path.Direction.CW)
+        canvas.clipPath(sc.clipPath)
 
         // 1. Unified full-surface Liquid Glass body (no two-tone split at horizon)
         val glassColors = when {
@@ -175,7 +220,8 @@ object DailyWidgetRenderer {
             return horizonY - cos(phase) * amp
         }
 
-        val fullPath = Path()
+        val fullPath = sc.workPath
+        fullPath.reset()
         val steps = 96
         for (i in 0..steps) {
             val nx = i.toFloat() / steps
@@ -227,7 +273,7 @@ object DailyWidgetRenderer {
         val orbR = (minDim * 0.036f).coerceIn(5.0f, 16.0f)
         val isAboveHorizon = orbY <= horizonY + orbR * 0.45f
 
-        val outerGlowR = orbR * 2.95f
+        val outerGlowR = (orbR * 2.95f).coerceAtLeast(1f)
         val outerGlowColor = if (isAboveHorizon) {
             Color.argb(155, 255, 255, 255)
         } else {
@@ -238,7 +284,7 @@ object DailyWidgetRenderer {
         }
         canvas.drawCircle(orbX, orbY, outerGlowR, outerGlowPaint)
 
-        val innerHaloR = orbR * 1.5f
+        val innerHaloR = (orbR * 1.5f).coerceAtLeast(1f)
         val innerHaloColor = if (isAboveHorizon) {
             Color.argb(235, 255, 255, 255)
         } else {
@@ -282,24 +328,29 @@ object DailyWidgetRenderer {
             color = Color.argb(212, 255, 255, 255)
             textSize = headerSize
             letterSpacing = 0.08f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            typeface = sansMedium
             setShadowLayer(minDim * 0.014f, 0f, minDim * 0.004f, Color.argb(55, 0, 0, 0))
         }
         canvas.drawText(primaryLabel, padX + iconSize * 1.28f, headerBaselineY, headerPaint)
 
         val timePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = if (isWide) h * 0.228f else h * 0.205f
+            textSize = if (isWide) h * 0.215f else h * 0.185f
             letterSpacing = -0.02f
-            typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+            typeface = sansLight
             setShadowLayer(minDim * 0.022f, 0f, minDim * 0.008f, Color.argb(65, 0, 0, 0))
+        }
+        val maxTimeW = w - padX * 2f
+        val measuredTimeW = timePaint.measureText(primaryTime)
+        if (measuredTimeW > maxTimeW && maxTimeW > 0f) {
+            timePaint.textSize *= (maxTimeW / measuredTimeW)
         }
         canvas.drawText(primaryTime, padX - minDim * 0.008f, rect.top + h * (if (isWide) 0.405f else 0.368f), timePaint)
 
         val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(238, 255, 255, 255)
-            textSize = if (isWide) h * 0.084f else h * 0.076f
-            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+            textSize = if (isWide) h * 0.084f else h * 0.074f
+            typeface = sansRegular
             setShadowLayer(minDim * 0.016f, 0f, minDim * 0.005f, Color.argb(60, 0, 0, 0))
         }
         canvas.drawText(secondaryText, padX, rect.top + h * 0.895f, footerPaint)
@@ -309,7 +360,7 @@ object DailyWidgetRenderer {
             style = Paint.Style.STROKE
             strokeWidth = minDim * 0.052f
             color = Color.argb(if (overWallpaperBlur) 60 else 68, 255, 255, 255)
-            maskFilter = BlurMaskFilter(minDim * 0.042f, BlurMaskFilter.Blur.NORMAL)
+            maskFilter = sc.blurFilter(minDim * 0.042f)
         }
         canvas.drawRoundRect(rect, cr, cr, innerGlowPaint)
 
@@ -417,20 +468,25 @@ object DailyWidgetRenderer {
         rect: RectF,
         nowMillis: Long = System.currentTimeMillis(),
         overWallpaperBlur: Boolean = false,
+        use24Hour: Boolean = TimeFormat.is24Hour(),
     ) {
         val w = rect.width()
         val h = rect.height()
         val cr = h * 0.18f
+        val sc = scratch()
 
-        val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val cal = sc.cal.apply { timeInMillis = nowMillis }
         val hour24 = cal.get(Calendar.HOUR_OF_DAY)
         val minute = cal.get(Calendar.MINUTE)
-        val dowText = SimpleDateFormat("EEE", Locale.US).format(Date(nowMillis)).uppercase(Locale.US)
-        val dayNumText = SimpleDateFormat("dd", Locale.US).format(Date(nowMillis))
+        val amPm = if (hour24 < 12) "AM" else "PM"
+        sc.date.time = nowMillis
+        val dowText = SimpleDateFormat("EEE", Locale.US).format(sc.date).uppercase(Locale.US)
+        val dayNumText = SimpleDateFormat("dd", Locale.US).format(sc.date)
 
         canvas.save()
-        val clip = Path().apply { addRoundRect(rect, cr, cr, Path.Direction.CW) }
-        canvas.clipPath(clip)
+        sc.clipPath.reset()
+        sc.clipPath.addRoundRect(rect, cr, cr, Path.Direction.CW)
+        canvas.clipPath(sc.clipPath)
 
         // Dark translucent liquid-glass base
         val bgAlpha = if (overWallpaperBlur) 130 else 215
@@ -507,21 +563,30 @@ object DailyWidgetRenderer {
 
         // Hour numbers around the arc: H-2, H-1, H, H+1, H+2
         val hourRadius = (innerR + outerR) * 0.47f
+        val hPaint = sc.textPaint
+        hPaint.reset()
+        hPaint.isAntiAlias = true
+        hPaint.textAlign = Paint.Align.CENTER
         for (offset in -2..2) {
-            val hVal = ((hour24 + offset) % 24 + 24) % 24
-            val label = hVal.toString().padStart(2, '0')
+            val raw24 = ((hour24 + offset) % 24 + 24) % 24
+            val displayHour = if (use24Hour) {
+                raw24
+            } else {
+                when (val h12 = raw24 % 12) {
+                    0 -> 12
+                    else -> h12
+                }
+            }
+            val label = displayHour.toString().padStart(2, '0')
             val angleDeg = offset * wedgeStepDeg
             val isCenter = offset == 0
 
-            val hPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                textAlign = Paint.Align.CENTER
-                typeface = Typeface.create("monospace", if (isCenter) Typeface.BOLD else Typeface.NORMAL)
-                textSize = if (isCenter) h * 0.19f else h * 0.125f
-                color = when (kotlin.math.abs(offset)) {
-                    0 -> Color.WHITE
-                    1 -> Color.argb(195, 235, 240, 235)
-                    else -> Color.argb(115, 215, 225, 215)
-                }
+            hPaint.typeface = if (isCenter) monoBold else monoRegular
+            hPaint.textSize = if (isCenter) h * 0.19f else h * 0.125f
+            hPaint.color = when (kotlin.math.abs(offset)) {
+                0 -> Color.WHITE
+                1 -> Color.argb(195, 235, 240, 235)
+                else -> Color.argb(115, 215, 225, 215)
             }
             canvas.save()
             canvas.rotate(angleDeg, cx, cy)
@@ -530,7 +595,8 @@ object DailyWidgetRenderer {
         }
 
         // Glowing neon-lime active arc directly under current hour
-        val arcRect = RectF(cx - innerR, cy - innerR, cx + innerR, cy + innerR)
+        val arcRect = sc.rect1
+        arcRect.set(cx - innerR, cy - innerR, cx + innerR, cy + innerR)
         val sweepStart = -90f - wedgeStepDeg * 0.48f
         val sweepFull = wedgeStepDeg * 0.96f
 
@@ -539,7 +605,7 @@ object DailyWidgetRenderer {
             strokeCap = Paint.Cap.ROUND
             strokeWidth = (h * 0.068f).coerceAtLeast(6f)
             color = Color.argb(140, 200, 255, 20)
-            maskFilter = BlurMaskFilter((h * 0.055f).coerceAtLeast(4f), BlurMaskFilter.Blur.NORMAL)
+            maskFilter = sc.blurFilter((h * 0.055f).coerceAtLeast(4f))
         }
         canvas.drawArc(arcRect, sweepStart, sweepFull, false, neonGlowPaint)
 
@@ -556,32 +622,33 @@ object DailyWidgetRenderer {
             color = Color.WHITE
             textAlign = Paint.Align.CENTER
             textSize = h * 0.20f
-            typeface = Typeface.create("monospace", Typeface.BOLD)
+            typeface = monoBold
         }
         canvas.drawText(minute.toString().padStart(2, '0'), cx, rect.top + h * 0.65f, minPaint)
 
-        // Bottom date label: "SAT" (white) + "21" (muted)
-        val dateSize = h * 0.095f
+        // Bottom date label: "SAT 21" (+ "PM" in 12h mode)
+        val dateSize = h * 0.092f
         val dowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(230, 245, 248, 245)
             textSize = dateSize
-            typeface = Typeface.create("monospace", Typeface.BOLD)
+            typeface = monoBold
             letterSpacing = 0.08f
         }
         val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(135, 210, 220, 210)
+            color = Color.argb(145, 210, 220, 210)
             textSize = dateSize
-            typeface = Typeface.create("monospace", Typeface.NORMAL)
+            typeface = monoRegular
             letterSpacing = 0.08f
         }
+        val suffixText = if (use24Hour) dayNumText else "$dayNumText · $amPm"
         val wDow = dowPaint.measureText(dowText)
-        val wNum = numPaint.measureText(dayNumText)
+        val wNum = numPaint.measureText(suffixText)
         val gap = h * 0.02f
         val totalW = wDow + gap + wNum
         val startX = cx - totalW * 0.5f
         val dateY = rect.top + h * 0.89f
         canvas.drawText(dowText, startX, dateY, dowPaint)
-        canvas.drawText(dayNumText, startX + wDow + gap, dateY, numPaint)
+        canvas.drawText(suffixText, startX + wDow + gap, dateY, numPaint)
 
         drawLiquidGlassRim(canvas, rect, cr, rimAlpha = 135, tintColor = Color.TRANSPARENT)
         canvas.restore()
@@ -595,13 +662,23 @@ object DailyWidgetRenderer {
         rect: RectF,
         nowMillis: Long = System.currentTimeMillis(),
         overWallpaperBlur: Boolean = false,
+        use24Hour: Boolean = TimeFormat.is24Hour(),
     ) {
         val w = rect.width()
         val h = rect.height()
         val cr = h * 0.24f
+        val sc = scratch()
 
-        val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
-        val hour = cal.get(Calendar.HOUR_OF_DAY)
+        val cal = sc.cal.apply { timeInMillis = nowMillis }
+        val hour24 = cal.get(Calendar.HOUR_OF_DAY)
+        val hour = if (use24Hour) {
+            hour24
+        } else {
+            when (val h12 = hour24 % 12) {
+                0 -> 12
+                else -> h12
+            }
+        }
         val min = cal.get(Calendar.MINUTE)
         val sec = cal.get(Calendar.SECOND)
 
@@ -611,8 +688,9 @@ object DailyWidgetRenderer {
         val d3 = min % 10
 
         canvas.save()
-        val clip = Path().apply { addRoundRect(rect, cr, cr, Path.Direction.CW) }
-        canvas.clipPath(clip)
+        sc.clipPath.reset()
+        sc.clipPath.addRoundRect(rect, cr, cr, Path.Direction.CW)
+        canvas.clipPath(sc.clipPath)
 
         // Cool sapphire refractive glass fill
         val baseAlpha = if (overWallpaperBlur) 128 else 225
@@ -668,6 +746,22 @@ object DailyWidgetRenderer {
         canvas.drawCircle(xColon, dotTopY, dotR, dotRim)
         canvas.drawCircle(xColon, dotBotY, dotR, dotFill)
         canvas.drawCircle(xColon, dotBotY, dotR, dotRim)
+
+        if (!use24Hour) {
+            val amPmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(210, 225, 245, 255)
+                textAlign = Paint.Align.RIGHT
+                textSize = h * 0.088f
+                typeface = sansMedium
+                letterSpacing = 0.08f
+            }
+            canvas.drawText(
+                if (hour24 < 12) "AM" else "PM",
+                rect.right - padX * 0.65f,
+                rect.top + padY * 0.72f,
+                amPmPaint,
+            )
+        }
 
         drawLiquidGlassRim(canvas, rect, cr, rimAlpha = 210, tintColor = Color.TRANSPARENT)
         canvas.restore()
@@ -812,15 +906,16 @@ object DailyWidgetRenderer {
         val btnAccent = if (state.isRunning) 0xFFFF5A4E.toInt() else 0xFF39D92A.toInt()
 
         if (state.isRunning) {
+            val pulseR = (btnR * 1.65f).coerceAtLeast(1f)
             val pulseGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = RadialGradient(
-                    btnCx, btnCy, btnR * 1.65f,
+                    btnCx, btnCy, pulseR,
                     Color.argb(110, 255, 90, 78),
                     Color.TRANSPARENT,
                     Shader.TileMode.CLAMP,
                 )
             }
-            canvas.drawCircle(btnCx, btnCy, btnR * 1.65f, pulseGlow)
+            canvas.drawCircle(btnCx, btnCy, pulseR, pulseGlow)
         }
 
         val btnFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = btnBgColor }
@@ -889,7 +984,8 @@ object DailyWidgetRenderer {
             textAlign = Paint.Align.RIGHT
             typeface = Typeface.create("sans-serif", Typeface.NORMAL)
         }
-        val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+        val timeFmt = SimpleDateFormat(TimeFormat.pattern(), Locale.getDefault())
+        val barTimeFmt = SimpleDateFormat(if (TimeFormat.is24Hour()) "HH:mm" else "h:mm", Locale.getDefault())
         val dateFmt = SimpleDateFormat("d MMM", Locale.getDefault())
         val rightEdge = rect.right - padX
 
@@ -1017,12 +1113,12 @@ object DailyWidgetRenderer {
             // Compact time label under each bar
             if (session != null) {
                 barLabelPaint.color = if (isSelected) Color.WHITE else Color.argb(185, 215, 222, 218)
-                barLabelPaint.typeface = Typeface.create("sans-serif", if (isSelected) Typeface.BOLD else Typeface.NORMAL)
-                val label = timeFmt.format(Date(session.startMillis))
+                barLabelPaint.typeface = if (isSelected) sansBold else sansRegular
+                val label = barTimeFmt.format(Date(session.startMillis))
                 canvas.drawText(label, cx, rect.bottom - h * 0.045f, barLabelPaint)
             } else {
                 barLabelPaint.color = Color.argb(75, 190, 196, 192)
-                barLabelPaint.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+                barLabelPaint.typeface = sansRegular
                 canvas.drawText("·", cx, rect.bottom - h * 0.045f, barLabelPaint)
             }
         }
@@ -1085,10 +1181,21 @@ object DailyWidgetRenderer {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
 
+        val accentPrimary = when {
+            state.isCharging -> 0xFF30D158.toInt()
+            state.levelPercent <= 20 -> 0xFFFF453A.toInt()
+            else -> cobalt
+        }
+        val accentEnd = when {
+            state.isCharging -> 0xFF64E684.toInt()
+            state.levelPercent <= 20 -> 0xFFFF7A6B.toInt()
+            else -> 0xFF5A82FF.toInt()
+        }
+
         val rows = listOf(
             Triple(if (state.isCharging) "Phone ⚡" else "Phone", "${state.levelPercent}%", state.levelPercent / 100f),
             Triple("Temp", "${state.temperatureC.toInt()}°C", ((state.temperatureC - 15f) / 35f).coerceIn(0.15f, 1f)),
-            Triple(state.statusLabel, "${state.healthPercent}%", state.healthPercent / 100f),
+            Triple(state.detailLabel, state.detailValue, state.detailFraction),
         )
 
         val startY = rect.top + h * 0.33f
@@ -1110,7 +1217,7 @@ object DailyWidgetRenderer {
             val fillRect = RectF(barLeft, barTop, barLeft + fillW, barTop + barH)
             val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 if (idx == 0) {
-                    shader = LinearGradient(barLeft, barTop, barLeft + fillW, barTop, cobalt, 0xFF5A82FF.toInt(), Shader.TileMode.CLAMP)
+                    shader = LinearGradient(barLeft, barTop, barLeft + fillW, barTop, accentPrimary, accentEnd, Shader.TileMode.CLAMP)
                 } else {
                     color = fg
                 }
@@ -1210,40 +1317,69 @@ object DailyWidgetRenderer {
         }
 
         val rightStart = divX + w * 0.045f
-        val barX = rightStart + w * 0.135f
-        val textX = barX + w * 0.032f
+        val barX = rightStart + w * 0.145f
+        val textX = barX + w * 0.030f
         val rowTop0 = rect.top + h * 0.16f
         val rowStep = h * 0.27f
 
-        state.items.take(3).forEachIndexed { idx, item ->
-            val y = rowTop0 + idx * rowStep
-            canvas.drawText(item.time, rightStart, y + h * 0.07f, timePaint)
-
-            // Vertical accent bar
-            val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (idx == 0) cobalt else divider
-                strokeWidth = (w * 0.007f).coerceAtLeast(2.2f)
-                strokeCap = Paint.Cap.ROUND
+        if (state.items.isEmpty()) {
+            val emptyTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = fg
+                textSize = h * 0.092f
+                typeface = sansMedium
             }
-            canvas.drawLine(barX, y, barX, y + h * 0.165f, barPaint)
+            val emptySub = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = muted
+                textSize = h * 0.072f
+                typeface = sansRegular
+            }
+            canvas.drawText("You're all caught up", rightStart, rect.top + h * 0.46f, emptyTitle)
+            canvas.drawText("No reminders or routines left today", rightStart, rect.top + h * 0.60f, emptySub)
+        } else {
+            val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = h * 0.056f
+                textAlign = Paint.Align.CENTER
+                typeface = sansMedium
+            }
+            state.items.take(3).forEachIndexed { idx, item ->
+                val y = rowTop0 + idx * rowStep
+                val compactTime = ellipsize(item.time, timePaint, barX - rightStart - w * 0.015f)
+                canvas.drawText(compactTime, rightStart, y + h * 0.07f, timePaint)
 
-            canvas.drawText(item.title, textX, y + h * 0.072f, evTitlePaint)
-            canvas.drawText(item.subtitle, textX, y + h * 0.155f, evSubPaint)
-
-            // Optional cobalt pill badge on top right of first row
-            if (item.badge != null) {
-                val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.WHITE
-                    textSize = h * 0.058f
-                    textAlign = Paint.Align.CENTER
-                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                val accentBarColor = when (item.badge) {
+                    "overdue" -> 0xFFFF453A.toInt()
+                    "live" -> 0xFF30D158.toInt()
+                    else -> if (idx == 0) cobalt else divider
                 }
-                val bw = badgeTextPaint.measureText(item.badge) + h * 0.09f
-                val bh = h * 0.115f
-                val bRight = rect.right - padX * 0.8f
-                val bRect = RectF(bRight - bw, y + h * 0.005f, bRight, y + h * 0.005f + bh)
-                canvas.drawRoundRect(bRect, bh * 0.5f, bh * 0.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cobalt })
-                canvas.drawText(item.badge, bRect.centerX(), bRect.centerY() + badgeTextPaint.textSize * 0.34f, badgeTextPaint)
+                val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = accentBarColor
+                    strokeWidth = (w * 0.007f).coerceAtLeast(2.2f)
+                    strokeCap = Paint.Cap.ROUND
+                }
+                canvas.drawLine(barX, y, barX, y + h * 0.165f, barPaint)
+
+                var titleRightLimit = rect.right - padX * 0.8f
+                if (item.badge != null) {
+                    val bw = badgeTextPaint.measureText(item.badge) + h * 0.09f
+                    val bh = h * 0.115f
+                    val bRight = rect.right - padX * 0.8f
+                    val bRect = RectF(bRight - bw, y + h * 0.005f, bRight, y + h * 0.005f + bh)
+                    val badgeBg = when (item.badge) {
+                        "overdue" -> 0xFFFF453A.toInt()
+                        "live" -> 0xFF248A3D.toInt()
+                        "snoozed" -> 0xFFD97706.toInt()
+                        else -> cobalt
+                    }
+                    canvas.drawRoundRect(bRect, bh * 0.5f, bh * 0.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = badgeBg })
+                    canvas.drawText(item.badge, bRect.centerX(), bRect.centerY() + badgeTextPaint.textSize * 0.34f, badgeTextPaint)
+                    titleRightLimit = bRect.left - w * 0.02f
+                }
+
+                val maxTitleW = (titleRightLimit - textX).coerceAtLeast(24f)
+                val maxSubW = (rect.right - padX * 0.8f - textX).coerceAtLeast(24f)
+                canvas.drawText(ellipsize(item.title, evTitlePaint, maxTitleW), textX, y + h * 0.072f, evTitlePaint)
+                canvas.drawText(ellipsize(item.subtitle, evSubPaint, maxSubW), textX, y + h * 0.155f, evSubPaint)
             }
         }
 
@@ -1255,7 +1391,4 @@ object DailyWidgetRenderer {
         canvas.drawRoundRect(rect, cr, cr, border)
         canvas.restore()
     }
-
-    private fun withAlpha(color: Int, alphaFrac: Float): Int =
-        Color.argb((alphaFrac.coerceIn(0f, 1f) * 255).toInt(), Color.red(color), Color.green(color), Color.blue(color))
 }

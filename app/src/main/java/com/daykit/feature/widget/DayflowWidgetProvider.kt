@@ -4,13 +4,13 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.RectF
 import android.os.SystemClock
 import android.util.Log
 import android.view.View
@@ -25,51 +25,71 @@ import com.daykit.feature.focus.service.FocusNotifier
 import com.daykit.feature.focus.ui.FocusModeActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
-class DayflowWidgetProvider : AppWidgetProvider() {
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        val result = goAsync()
-        refreshAsync(context) { result.finish() }
-    }
-
+/**
+ * Non-exported receiver for Dayflow widget button clicks and timer alarms so third-party
+ * apps cannot start/stop Pomodoro sessions or tamper with Minimal Focus Mode via the
+ * exported [DayflowWidgetProvider].
+ */
+class DayflowWidgetActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        if (intent.action !in setOf(ACTION_START, ACTION_BREAK, ACTION_PAUSE, ACTION_RESUME,
-                ACTION_STOP, ACTION_FINISH, ACTION_TICK, Intent.ACTION_BOOT_COMPLETED,
-                Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED)) return
+        val action = intent.action ?: return
+        if (action !in setOf(
+                DayflowWidgetProvider.ACTION_START,
+                DayflowWidgetProvider.ACTION_BREAK,
+                DayflowWidgetProvider.ACTION_PAUSE,
+                DayflowWidgetProvider.ACTION_RESUME,
+                DayflowWidgetProvider.ACTION_STOP,
+                DayflowWidgetProvider.ACTION_FINISH,
+                DayflowWidgetProvider.ACTION_TICK,
+            )
+        ) return
         val result = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val container = (context.applicationContext as DayKitApplication).container
                 val repository = container.dayflowRepository
-                when (intent.action) {
-                    ACTION_START -> repository.start("work")
-                    ACTION_BREAK -> repository.start("break")
-                    ACTION_PAUSE -> repository.pause()
-                    ACTION_RESUME -> repository.resume()
-                    ACTION_STOP -> {
-                        val active = repository.currentSession()
-                        if (active?.minimalMode != true) {
+                when (action) {
+                    DayflowWidgetProvider.ACTION_START -> repository.start("work")
+                    DayflowWidgetProvider.ACTION_BREAK -> repository.start("break")
+                    DayflowWidgetProvider.ACTION_PAUSE -> {
+                        if (repository.currentSession()?.minimalMode != true) {
+                            repository.pause()
+                        }
+                    }
+                    DayflowWidgetProvider.ACTION_RESUME -> {
+                        if (repository.currentSession()?.minimalMode != true) {
+                            repository.resume()
+                        }
+                    }
+                    DayflowWidgetProvider.ACTION_STOP -> {
+                        if (repository.currentSession()?.minimalMode != true) {
                             repository.stop()
                         }
                     }
-                    ACTION_FINISH -> {
+                    DayflowWidgetProvider.ACTION_FINISH -> {
                         val before = repository.exportSessions()
                             .firstOrNull { it.state == "running" && it.durationMillis > 0L && System.currentTimeMillis() >= it.endAtMillis }
                         repository.currentSession()
-                        if (before != null && before.kind == "work") {
-                            FocusNotifier.notifySessionCompleted(
-                                context = context,
-                                sessionId = before.id,
-                                minutes = (before.durationMillis / 60_000L).coerceAtLeast(1L),
-                                minimalMode = before.minimalMode,
-                                label = before.label,
-                            )
+                        if (before != null) {
+                            if (before.minimalMode) {
+                                container.focusModeStore.stop()
+                            }
+                            if (before.kind == "work") {
+                                FocusNotifier.notifySessionCompleted(
+                                    context = context,
+                                    sessionId = before.id,
+                                    minutes = (before.durationMillis / 60_000L).coerceAtLeast(1L),
+                                    minimalMode = before.minimalMode,
+                                    label = before.label,
+                                )
+                            }
                         }
                     }
                 }
-                render(context, repository.currentSession())
+                DayflowWidgetProvider.render(context, repository.currentSession())
             } catch (error: Exception) {
                 Log.w("DayflowWidget", "Could not update Pomodoro", error)
             } finally {
@@ -77,25 +97,57 @@ class DayflowWidgetProvider : AppWidgetProvider() {
             }
         }
     }
+}
+
+class DayflowWidgetProvider : AppWidgetProvider() {
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        val result = goAsync()
+        refreshAsync(context) { result.finish() }
+    }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        cancelAlarms(context)
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        if (intent.action !in setOf(
+                Intent.ACTION_BOOT_COMPLETED,
+                Intent.ACTION_TIME_CHANGED,
+                Intent.ACTION_TIMEZONE_CHANGED,
+            )
+        ) return
+        val result = goAsync()
+        refreshAsync(context) { result.finish() }
+    }
 
     companion object {
-        private const val ACTION_START = "com.daykit.widget.DAYFLOW_START"
-        private const val ACTION_BREAK = "com.daykit.widget.DAYFLOW_BREAK"
-        private const val ACTION_PAUSE = "com.daykit.widget.DAYFLOW_PAUSE"
-        private const val ACTION_RESUME = "com.daykit.widget.DAYFLOW_RESUME"
-        private const val ACTION_STOP = "com.daykit.widget.DAYFLOW_STOP"
-        private const val ACTION_FINISH = "com.daykit.widget.DAYFLOW_FINISH"
-        private const val ACTION_TICK = "com.daykit.widget.DAYFLOW_TICK"
+        internal const val ACTION_START = "com.daykit.widget.DAYFLOW_START"
+        internal const val ACTION_BREAK = "com.daykit.widget.DAYFLOW_BREAK"
+        internal const val ACTION_PAUSE = "com.daykit.widget.DAYFLOW_PAUSE"
+        internal const val ACTION_RESUME = "com.daykit.widget.DAYFLOW_RESUME"
+        internal const val ACTION_STOP = "com.daykit.widget.DAYFLOW_STOP"
+        internal const val ACTION_FINISH = "com.daykit.widget.DAYFLOW_FINISH"
+        internal const val ACTION_TICK = "com.daykit.widget.DAYFLOW_TICK"
         private const val TICK_INTERVAL_MILLIS = 60_000L
 
         private fun action(context: Context, name: String): PendingIntent = PendingIntent.getBroadcast(
-            context, name.hashCode(), Intent(context, DayflowWidgetProvider::class.java).apply {
-                action = name
-            }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            context,
+            name.hashCode(),
+            Intent(context, DayflowWidgetActionReceiver::class.java).apply { action = name },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        private fun cancelAlarms(context: Context) {
+            val alarm = context.getSystemService(AlarmManager::class.java) ?: return
+            runCatching { alarm.cancel(action(context, ACTION_FINISH)) }
+            runCatching { alarm.cancel(action(context, ACTION_TICK)) }
+        }
 
         fun refreshAsync(context: Context, onDone: () -> Unit = {}) {
             val resultContext = context.applicationContext
-            CoroutineScope(Dispatchers.IO).launch {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                 try {
                     val repository = (resultContext as DayKitApplication).container.dayflowRepository
                     render(resultContext, repository.currentSession())
@@ -107,26 +159,40 @@ class DayflowWidgetProvider : AppWidgetProvider() {
             }
         }
 
-        private fun render(context: Context, session: PomodoroSessionEntity?) {
+        internal fun render(context: Context, session: PomodoroSessionEntity?) {
             val manager = AppWidgetManager.getInstance(context)
             val ids = manager.getAppWidgetIds(ComponentName(context, DayflowWidgetProvider::class.java))
             val alarm = context.getSystemService(AlarmManager::class.java)
-            alarm.cancel(action(context, ACTION_FINISH))
-            alarm.cancel(action(context, ACTION_TICK))
-            if (session?.state == "running" && session.durationMillis > 0L && ids.isNotEmpty()) {
-                if (alarm.canScheduleExactAlarms()) {
-                    alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, session.endAtMillis,
-                        action(context, ACTION_FINISH))
+            alarm?.let {
+                runCatching { it.cancel(action(context, ACTION_FINISH)) }
+                runCatching { it.cancel(action(context, ACTION_TICK)) }
+            }
+            if (alarm != null && session?.state == "running" && session.durationMillis > 0L && ids.isNotEmpty()) {
+                val finishPi = action(context, ACTION_FINISH)
+                val scheduledExact = if (alarm.canScheduleExactAlarms()) {
+                    runCatching {
+                        alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, session.endAtMillis, finishPi)
+                        true
+                    }.getOrDefault(false)
                 } else {
-                    alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, session.endAtMillis,
-                        action(context, ACTION_FINISH))
+                    false
+                }
+                if (!scheduledExact) {
+                    runCatching {
+                        alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, session.endAtMillis, finishPi)
+                    }
                 }
                 if (session.endAtMillis - System.currentTimeMillis() > TICK_INTERVAL_MILLIS) {
-                    alarm.set(AlarmManager.ELAPSED_REALTIME,
-                        SystemClock.elapsedRealtime() + TICK_INTERVAL_MILLIS,
-                        action(context, ACTION_TICK))
+                    runCatching {
+                        alarm.set(
+                            AlarmManager.ELAPSED_REALTIME,
+                            SystemClock.elapsedRealtime() + TICK_INTERVAL_MILLIS,
+                            action(context, ACTION_TICK),
+                        )
+                    }
                 }
             }
+            if (ids.isEmpty()) return
             val now = System.currentTimeMillis()
             val isOpenEnded = session != null && session.durationMillis <= 0L
             val duration = when {
@@ -150,71 +216,75 @@ class DayflowWidgetProvider : AppWidgetProvider() {
                 FocusModeActivity.intent(context).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            ids.forEach { id ->
-                val views = RemoteViews(context.packageName, R.layout.widget_dayflow)
-                views.setImageViewBitmap(R.id.dayflow_widget_ring, ring)
-                views.setTextViewText(
-                    R.id.dayflow_widget_title,
-                    when {
-                        session?.kind == "break" -> "Break"
-                        session?.minimalMode == true -> session.label.ifBlank { "Minimal Focus" }
-                        !session?.label.isNullOrBlank() -> session?.label
-                        else -> "Pomodoro"
-                    },
-                )
-                if (session == null) {
-                    views.setViewVisibility(R.id.dayflow_widget_timer, View.GONE)
-                    views.setViewVisibility(R.id.dayflow_widget_ready_time, View.VISIBLE)
-                    views.setTextViewText(R.id.dayflow_widget_ready_time, "25:00")
-                    views.setTextViewText(R.id.dayflow_widget_status, "Ready to focus")
-                    views.setTextViewText(R.id.dayflow_widget_primary, "Start 25m")
-                    views.setTextViewText(R.id.dayflow_widget_secondary, "Break 5m")
-                    views.setOnClickPendingIntent(R.id.dayflow_widget_primary, action(context, ACTION_START))
-                    views.setOnClickPendingIntent(R.id.dayflow_widget_secondary, action(context, ACTION_BREAK))
-                } else {
-                    views.setViewVisibility(R.id.dayflow_widget_timer, View.VISIBLE)
-                    views.setViewVisibility(R.id.dayflow_widget_ready_time, View.GONE)
-                    if (isOpenEnded) {
-                        views.setChronometer(
-                            R.id.dayflow_widget_timer,
-                            SystemClock.elapsedRealtime() - remaining,
-                            null,
-                            session.state == "running",
-                        )
-                        views.setChronometerCountDown(R.id.dayflow_widget_timer, false)
+            try {
+                ids.forEach { id ->
+                    val views = RemoteViews(context.packageName, R.layout.widget_dayflow)
+                    views.setImageViewBitmap(R.id.dayflow_widget_ring, ring)
+                    views.setTextViewText(
+                        R.id.dayflow_widget_title,
+                        when {
+                            session?.kind == "break" -> "Break"
+                            session?.minimalMode == true -> session.label.ifBlank { "Minimal Focus" }
+                            !session?.label.isNullOrBlank() -> session?.label
+                            else -> "Pomodoro"
+                        },
+                    )
+                    if (session == null) {
+                        views.setViewVisibility(R.id.dayflow_widget_timer, View.GONE)
+                        views.setViewVisibility(R.id.dayflow_widget_ready_time, View.VISIBLE)
+                        views.setTextViewText(R.id.dayflow_widget_ready_time, "25:00")
+                        views.setTextViewText(R.id.dayflow_widget_status, "Ready to focus")
+                        views.setTextViewText(R.id.dayflow_widget_primary, "Start 25m")
+                        views.setTextViewText(R.id.dayflow_widget_secondary, "Break 5m")
+                        views.setOnClickPendingIntent(R.id.dayflow_widget_primary, action(context, ACTION_START))
+                        views.setOnClickPendingIntent(R.id.dayflow_widget_secondary, action(context, ACTION_BREAK))
                     } else {
-                        views.setChronometer(
-                            R.id.dayflow_widget_timer,
-                            SystemClock.elapsedRealtime() + remaining,
-                            null,
-                            session.state == "running",
-                        )
-                        views.setChronometerCountDown(R.id.dayflow_widget_timer, true)
+                        views.setViewVisibility(R.id.dayflow_widget_timer, View.VISIBLE)
+                        views.setViewVisibility(R.id.dayflow_widget_ready_time, View.GONE)
+                        if (isOpenEnded) {
+                            views.setChronometer(
+                                R.id.dayflow_widget_timer,
+                                SystemClock.elapsedRealtime() - remaining,
+                                null,
+                                session.state == "running",
+                            )
+                            views.setChronometerCountDown(R.id.dayflow_widget_timer, false)
+                        } else {
+                            views.setChronometer(
+                                R.id.dayflow_widget_timer,
+                                SystemClock.elapsedRealtime() + remaining,
+                                null,
+                                session.state == "running",
+                            )
+                            views.setChronometerCountDown(R.id.dayflow_widget_timer, true)
+                        }
+                        if (session.minimalMode) {
+                            views.setTextViewText(R.id.dayflow_widget_status, "Minimal Screen active")
+                            views.setTextViewText(R.id.dayflow_widget_primary, "Open")
+                            views.setTextViewText(R.id.dayflow_widget_secondary, "Unlock")
+                            views.setOnClickPendingIntent(R.id.dayflow_widget_primary, openMinimalIntent)
+                            views.setOnClickPendingIntent(R.id.dayflow_widget_secondary, openMinimalIntent)
+                        } else {
+                            views.setTextViewText(
+                                R.id.dayflow_widget_status,
+                                if (session.state == "paused") "Paused" else "In progress",
+                            )
+                            views.setTextViewText(
+                                R.id.dayflow_widget_primary,
+                                if (session.state == "paused") "Resume" else "Pause",
+                            )
+                            views.setTextViewText(R.id.dayflow_widget_secondary, "Stop")
+                            views.setOnClickPendingIntent(
+                                R.id.dayflow_widget_primary,
+                                action(context, if (session.state == "paused") ACTION_RESUME else ACTION_PAUSE),
+                            )
+                            views.setOnClickPendingIntent(R.id.dayflow_widget_secondary, action(context, ACTION_STOP))
+                        }
                     }
-                    if (session.minimalMode) {
-                        views.setTextViewText(R.id.dayflow_widget_status, "Minimal Screen active")
-                        views.setTextViewText(R.id.dayflow_widget_primary, "Open")
-                        views.setTextViewText(R.id.dayflow_widget_secondary, "Unlock")
-                        views.setOnClickPendingIntent(R.id.dayflow_widget_primary, openMinimalIntent)
-                        views.setOnClickPendingIntent(R.id.dayflow_widget_secondary, openMinimalIntent)
-                    } else {
-                        views.setTextViewText(
-                            R.id.dayflow_widget_status,
-                            if (session.state == "paused") "Paused" else "In progress",
-                        )
-                        views.setTextViewText(
-                            R.id.dayflow_widget_primary,
-                            if (session.state == "paused") "Resume" else "Pause",
-                        )
-                        views.setTextViewText(R.id.dayflow_widget_secondary, "Stop")
-                        views.setOnClickPendingIntent(
-                            R.id.dayflow_widget_primary,
-                            action(context, if (session.state == "paused") ACTION_RESUME else ACTION_PAUSE),
-                        )
-                        views.setOnClickPendingIntent(R.id.dayflow_widget_secondary, action(context, ACTION_STOP))
-                    }
+                    manager.updateAppWidget(id, views)
                 }
-                manager.updateAppWidget(id, views)
+            } finally {
+                ring.recycle()
             }
         }
 
