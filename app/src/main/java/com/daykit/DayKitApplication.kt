@@ -35,6 +35,7 @@ class DayKitApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         AppPreferences.init(this)
+        com.daykit.feature.wallpaper.EarthMapGenerator.init(this)
         AppLockSessionManager.relock = AppPreferences.appLockRelock
         AppPreferences.registerListener(preferenceMirror)
         container = AppContainer(this)

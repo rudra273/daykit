@@ -1,5 +1,6 @@
 package com.daykit.feature.wallpaper
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -15,8 +16,8 @@ import kotlin.math.sin
 
 /**
  * Built-in procedural DayKit wallpapers crafted specifically for Liquid Glass
- * widgets and cards: 8 flagship GPU AGSL Live shaders (Singularity + 7 studio
- * shaders), 2 procedural Live gradients, and 2 Static backdrops.
+ * widgets and cards: 2 featured astrophysics flagships (Orbital Horizon + Singularity),
+ * 6 studio GPU AGSL Live shaders, 2 procedural Live gradients, and 2 Static backdrops.
  *
  * Rendered 100% in code with resolution-independent coordinates and dithered
  * gradients — zero bundled image assets.
@@ -27,24 +28,27 @@ enum class WallpaperPreset(
     val subtitle: String,
     val isLive: Boolean,
     val isDark: Boolean,
+    val isFeatured: Boolean = false,
 ) {
+    LIVE_ORBITAL_HORIZON(
+        id = "live_orbital_horizon",
+        title = "Orbital Horizon",
+        subtitle = "Featured · Live Earth",
+        isLive = true,
+        isDark = true,
+        isFeatured = true,
+    ),
     LIVE_BLACK_HOLE(
         id = "live_black_hole",
         title = "Singularity",
-        subtitle = "Live · Dark",
+        subtitle = "Featured · Live Dark",
         isLive = true,
         isDark = true,
+        isFeatured = true,
     ),
     LIVE_NEBULA_FORGE(
         id = "live_nebula_forge",
         title = "Nebula Forge",
-        subtitle = "Live · Dark",
-        isLive = true,
-        isDark = true,
-    ),
-    LIVE_ORBITAL_HORIZON(
-        id = "live_orbital_horizon",
-        title = "Orbital Horizon",
         subtitle = "Live · Dark",
         isLive = true,
         isDark = true,
@@ -161,15 +165,33 @@ object LiquidGlassWallpaperRenderer {
         height: Float,
         timeSeconds: Float = 0f,
         blackHoleConfig: BlackHoleConfig = BlackHoleConfig(),
+        orbitalConfig: OrbitalHorizonConfig = OrbitalHorizonConfig(),
         shaderConfig: ShaderWallpaperConfig? = null,
         pageOffset: Float = 0.5f,
         solarProgress: Float = 0.36f,
+        nowUtcMillis: Long = System.currentTimeMillis(),
+        weatherLat: Double? = null,
+        weatherLon: Double? = null,
+        weatherCity: String? = null,
+        context: Context? = null,
     ) {
         if (width <= 0f || height <= 0f) return
         when (preset) {
+            WallpaperPreset.LIVE_ORBITAL_HORIZON -> OrbitalHorizonRenderer.draw(
+                canvas = canvas,
+                width = width,
+                height = height,
+                timeSeconds = timeSeconds,
+                config = orbitalConfig,
+                pageOffset = pageOffset,
+                nowUtcMillis = nowUtcMillis,
+                weatherLat = weatherLat,
+                weatherLon = weatherLon,
+                weatherCity = weatherCity,
+                context = context,
+            )
             WallpaperPreset.LIVE_BLACK_HOLE -> BlackHoleRenderer.draw(canvas, width, height, timeSeconds, blackHoleConfig)
             WallpaperPreset.LIVE_NEBULA_FORGE,
-            WallpaperPreset.LIVE_ORBITAL_HORIZON,
             WallpaperPreset.LIVE_FERROFLUID,
             WallpaperPreset.LIVE_PULSAR,
             WallpaperPreset.LIVE_ABYSSAL_GLOW,
@@ -202,15 +224,37 @@ object LiquidGlassWallpaperRenderer {
         height: Int,
         timeSeconds: Float = 1.6f,
         blackHoleConfig: BlackHoleConfig = BlackHoleConfig(),
+        orbitalConfig: OrbitalHorizonConfig = OrbitalHorizonConfig(),
         shaderConfig: ShaderWallpaperConfig? = null,
         pageOffset: Float = 0.5f,
         solarProgress: Float = 0.36f,
+        nowUtcMillis: Long = System.currentTimeMillis(),
+        weatherLat: Double? = null,
+        weatherLon: Double? = null,
+        weatherCity: String? = null,
+        context: Context? = null,
     ): Bitmap {
         val safeW = width.coerceAtLeast(1)
         val safeH = height.coerceAtLeast(1)
         val bmp = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        draw(canvas, preset, safeW.toFloat(), safeH.toFloat(), timeSeconds, blackHoleConfig, shaderConfig, pageOffset, solarProgress)
+        draw(
+            canvas = canvas,
+            preset = preset,
+            width = safeW.toFloat(),
+            height = safeH.toFloat(),
+            timeSeconds = timeSeconds,
+            blackHoleConfig = blackHoleConfig,
+            orbitalConfig = orbitalConfig,
+            shaderConfig = shaderConfig,
+            pageOffset = pageOffset,
+            solarProgress = solarProgress,
+            nowUtcMillis = nowUtcMillis,
+            weatherLat = weatherLat,
+            weatherLon = weatherLon,
+            weatherCity = weatherCity,
+            context = context,
+        )
         return bmp
     }
 

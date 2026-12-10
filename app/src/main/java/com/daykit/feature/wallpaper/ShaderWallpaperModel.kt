@@ -139,7 +139,8 @@ data class ShaderWallpaperSpec(
 }
 
 /**
- * Registry of all 7 procedural GPU AGSL live wallpaper specifications.
+ * Registry of all 6 studio procedural GPU AGSL live wallpaper specifications.
+ * (Flagships Orbital Horizon and Singularity have dedicated astrophysics engines.)
  */
 object ShaderWallpaperRegistry {
 
@@ -162,18 +163,6 @@ object ShaderWallpaperRegistry {
 
     private fun angleDeg(v: Float, minDeg: Float, maxDeg: Float): String =
         "${(minDeg + (maxDeg - minDeg) * v.coerceIn(0f, 1f)).roundToInt()}°"
-
-    private fun orbitalSunLabel(v: Float): String {
-        if (v <= 0.015f) return "Live Sun"
-        val phase = ((v - 0.015f) / 0.985f).coerceIn(0f, 1f)
-        return when {
-            phase < 0.16f -> "Midnight"
-            phase < 0.34f -> "Dawn"
-            phase < 0.66f -> "Daylight"
-            phase < 0.84f -> "Sunset"
-            else -> "Night"
-        }
-    }
 
     val allSpecs: Map<WallpaperPreset, ShaderWallpaperSpec> = linkedMapOf(
         // 1. Nebula Forge — Cinematic 3D Volumetric Deep-Space Nebula (JWST / Cosmic Cliffs)
@@ -238,64 +227,7 @@ object ShaderWallpaperRegistry {
             drawFallback = CosmicShaderWallpapers::drawNebulaForgeFallback,
         ),
 
-        // 2. Orbital Horizon — Planetary Limb from Low Orbit (Solar-Synced)
-        WallpaperPreset.LIVE_ORBITAL_HORIZON to ShaderWallpaperSpec(
-            preset = WallpaperPreset.LIVE_ORBITAL_HORIZON,
-            palettes = listOf(
-                ShaderPalette(
-                    id = "earth",
-                    label = "Earth",
-                    swatchColor = 0xFF2E95FF.toInt(),
-                    colorA = floatArrayOf(0.78f, 0.93f, 1.00f),
-                    colorB = floatArrayOf(0.14f, 0.56f, 1.00f),
-                    colorC = floatArrayOf(1.00f, 0.62f, 0.22f),
-                ),
-                ShaderPalette(
-                    id = "mars",
-                    label = "Mars Dusk",
-                    swatchColor = 0xFFEA6B34.toInt(),
-                    colorA = floatArrayOf(1.00f, 0.88f, 0.78f),
-                    colorB = floatArrayOf(0.92f, 0.42f, 0.18f),
-                    colorC = floatArrayOf(0.48f, 0.14f, 0.06f),
-                ),
-                ShaderPalette(
-                    id = "titan",
-                    label = "Titan Gold",
-                    swatchColor = 0xFFF5B236.toInt(),
-                    colorA = floatArrayOf(1.00f, 0.95f, 0.80f),
-                    colorB = floatArrayOf(0.96f, 0.68f, 0.20f),
-                    colorC = floatArrayOf(0.46f, 0.24f, 0.06f),
-                ),
-                ShaderPalette(
-                    id = "exoplanet",
-                    label = "Kepler Teal",
-                    swatchColor = 0xFF20D8BE.toInt(),
-                    colorA = floatArrayOf(0.84f, 1.00f, 0.96f),
-                    colorB = floatArrayOf(0.12f, 0.84f, 0.74f),
-                    colorC = floatArrayOf(0.28f, 0.44f, 0.96f),
-                ),
-                ShaderPalette(
-                    id = "lunar",
-                    label = "Lunar Silver",
-                    swatchColor = 0xFFA2BCE6.toInt(),
-                    colorA = floatArrayOf(0.95f, 0.97f, 1.00f),
-                    colorB = floatArrayOf(0.46f, 0.62f, 0.86f),
-                    colorC = floatArrayOf(0.28f, 0.36f, 0.56f),
-                ),
-            ),
-            params = listOf(
-                ShaderParamSpec("Sun", "Sun Cycle (0% = Live)", 0.00f) { orbitalSunLabel(it) },
-                ShaderParamSpec("Glow", "Atmosphere Halo", 0.58f) { pct(it) },
-                ShaderParamSpec("Clouds", "Cloud Deck", 0.52f) { pct(it) },
-                ShaderParamSpec("Drift", "Orbital Drift", 0.45f) { speedMult(it) },
-                ShaderParamSpec("Stars", "Deep Starfield", 0.58f) { pct(it) },
-                ShaderParamSpec("Horizon", "Horizon Height", 0.50f) { offsetLabel(it) },
-            ),
-            agslSource = CosmicShaderWallpapers.ORBITAL_HORIZON_AGSL,
-            drawFallback = CosmicShaderWallpapers::drawOrbitalHorizonFallback,
-        ),
-
-        // 3. Ferrofluid — Magnetic Liquid Metal Orb
+        // 2. Ferrofluid — Magnetic Liquid Metal Orb
         WallpaperPreset.LIVE_FERROFLUID to ShaderWallpaperSpec(
             preset = WallpaperPreset.LIVE_FERROFLUID,
             palettes = listOf(
@@ -701,26 +633,16 @@ object ShaderWallpaperRenderer {
         val safePage = pageOffset.coerceIn(0f, 1f)
         val safeSolar = solarProgress.coerceIn(0f, 1f)
 
-        // For Orbital Horizon, p1 <= 0.015 means "Live Sun" synced to DayKit's SolarArcState
-        val effectiveP1 = if (preset == WallpaperPreset.LIVE_ORBITAL_HORIZON && safeConfig.p1 <= 0.015f) {
-            safeSolar
-        } else if (preset == WallpaperPreset.LIVE_ORBITAL_HORIZON) {
-            ((safeConfig.p1 - 0.015f) / 0.985f).coerceIn(0f, 1f)
-        } else {
-            safeConfig.p1
-        }
-        val runtimeConfig = safeConfig.copy(p1 = effectiveP1)
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             canvas.isHardwareAccelerated &&
             failedPresets[preset] != true
         ) {
-            if (ShaderWallpaperApi33.draw(canvas, spec, width, height, timeSeconds, runtimeConfig, palette, safePage, shaderPaintLocal)) {
+            if (ShaderWallpaperApi33.draw(canvas, spec, width, height, timeSeconds, safeConfig, palette, safePage, shaderPaintLocal)) {
                 return
             }
             failedPresets[preset] = true
         }
-        spec.drawFallback(canvas, width, height, timeSeconds, runtimeConfig, palette, safePage, safeSolar)
+        spec.drawFallback(canvas, width, height, timeSeconds, safeConfig, palette, safePage, safeSolar)
     }
 
     /** Outlined into its own API 33 class so ART on API 31–32 never rejects ShaderWallpaperRenderer verification. */

@@ -9,8 +9,14 @@ import com.daykit.feature.dailywidgets.WallpaperWidgetSlot
 import com.daykit.feature.dailywidgets.WidgetSurfaceTheme
 import com.daykit.feature.wallpaper.BlackHoleConfig
 import com.daykit.feature.wallpaper.BlackHolePalette
+import com.daykit.feature.wallpaper.EarthGeographyData
+import com.daykit.feature.wallpaper.OrbitalAstronomy
+import com.daykit.feature.wallpaper.OrbitalCountries
+import com.daykit.feature.wallpaper.OrbitalHorizonConfig
+import com.daykit.feature.wallpaper.OrbitalHorizonRenderer
 import com.daykit.feature.wallpaper.ShaderWallpaperConfig
 import com.daykit.feature.wallpaper.ShaderWallpaperRegistry
+import com.daykit.feature.wallpaper.SolarPhase
 import com.daykit.feature.wallpaper.WallpaperPreset
 import com.daykit.feature.weather.WeatherApiClient
 import com.daykit.feature.weather.WeatherSnapshot
@@ -197,10 +203,9 @@ class CanvasUtilsTest {
     }
 
     @Test
-    fun allSevenShaderWallpapersHaveValidSpecsPalettesAndAgslContract() {
+    fun allSixStudioShaderWallpapersHaveValidSpecsPalettesAndAgslContract() {
         val shaderPresets = listOf(
             WallpaperPreset.LIVE_NEBULA_FORGE,
-            WallpaperPreset.LIVE_ORBITAL_HORIZON,
             WallpaperPreset.LIVE_FERROFLUID,
             WallpaperPreset.LIVE_PULSAR,
             WallpaperPreset.LIVE_ABYSSAL_GLOW,
@@ -210,7 +215,7 @@ class CanvasUtilsTest {
 
         val uniqueIds = WallpaperPreset.entries.map { it.id }.toSet()
         assertEquals(WallpaperPreset.entries.size, uniqueIds.size)
-        assertEquals(7, ShaderWallpaperRegistry.allSpecs.size)
+        assertEquals(6, ShaderWallpaperRegistry.allSpecs.size)
 
         val requiredUniforms = listOf(
             "uniform float2 uResolution;",
@@ -321,5 +326,180 @@ class CanvasUtilsTest {
         val lightTopo = ShaderWallpaperRegistry.specFor(WallpaperPreset.LIVE_TOPO_PULSE)!!
             .defaultConfig().copy(paletteId = "paper_ink")
         assertFalse(WallpaperPreset.LIVE_TOPO_PULSE.effectiveIsDark(lightTopo))
+    }
+
+    private fun utcDateMillis(year: Int, monthCal: Int, day: Int, hour: Int, minute: Int): Long {
+        val cal = Calendar.getInstance(SimpleTimeZone(0, "UTC")).apply {
+            set(year, monthCal, day, hour, minute, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return cal.timeInMillis
+    }
+
+    @Test
+    fun orbitalAstronomySolsticesEquinoxesSubsolarAndPolarRegimesAreAccurate() {
+        // June solstice 2026-06-21 12:00 UTC -> declination ~ +23.44°, subsolar lon ~ 0°
+        val juneSolstice = OrbitalAstronomy.computeState(
+            utcMillis = utcDateMillis(2026, Calendar.JUNE, 21, 12, 0),
+            targetLatDeg = 21.5,
+            targetLonDeg = 79.0,
+        )
+        assertEquals(23.44, juneSolstice.solarDeclinationDeg, 0.25)
+        assertEquals(0.0, juneSolstice.subsolarLonDeg, 2.5)
+
+        // December solstice 2026-12-21 12:00 UTC -> declination ~ -23.44°
+        val decSolstice = OrbitalAstronomy.computeState(
+            utcMillis = utcDateMillis(2026, Calendar.DECEMBER, 21, 12, 0),
+            targetLatDeg = 21.5,
+            targetLonDeg = 79.0,
+        )
+        assertEquals(-23.44, decSolstice.solarDeclinationDeg, 0.25)
+
+        // March equinox 2026-03-20 15:00 UTC -> declination near 0°
+        val marEquinox = OrbitalAstronomy.computeState(
+            utcMillis = utcDateMillis(2026, Calendar.MARCH, 20, 15, 0),
+            targetLatDeg = 0.0,
+            targetLonDeg = 0.0,
+        )
+        assertEquals(0.0, marEquinox.solarDeclinationDeg, 0.6)
+
+        // 06:30 UTC on equinox -> Solar noon in India (~+82°E: Daylight), night in central US (-98°W)
+        val indiaNoonUtc = utcDateMillis(2026, Calendar.MARCH, 21, 6, 30)
+        val indiaState = OrbitalAstronomy.computeState(indiaNoonUtc, 21.5, 79.0)
+        val usaNightState = OrbitalAstronomy.computeState(indiaNoonUtc, 39.0, -98.5)
+        assertEquals(SolarPhase.DAYLIGHT, indiaState.solarPhase)
+        assertTrue("Expected high midday sun in India, got ${indiaState.solarAltitudeDeg}", indiaState.solarAltitudeDeg > 55.0)
+        assertTrue("Expected night in USA when India is at noon, got ${usaNightState.solarAltitudeDeg}", usaNightState.solarAltitudeDeg < -20.0)
+        assertEquals(SolarPhase.NIGHT, usaNightState.solarPhase)
+
+        // Arctic Norway (Tromsø 69.6°N) Polar Night in December vs Midnight Sun in June
+        val osloZone = java.time.ZoneId.of("Europe/Oslo")
+        val decArctic = OrbitalAstronomy.computeDaySkyProfile(
+            date = java.time.LocalDate.of(2026, 12, 21),
+            zoneId = osloZone,
+            targetLatDeg = 69.6,
+            targetLonDeg = 18.9,
+        )
+        assertTrue("Expected Arctic polar night in December", decArctic.isPolarNight)
+        assertFalse(decArctic.isPolarDay)
+
+        val junArctic = OrbitalAstronomy.computeDaySkyProfile(
+            date = java.time.LocalDate.of(2026, 6, 21),
+            zoneId = osloZone,
+            targetLatDeg = 69.6,
+            targetLonDeg = 18.9,
+        )
+        assertTrue("Expected Arctic midnight sun in June", junArctic.isPolarDay)
+        assertFalse(junArctic.isPolarNight)
+
+        // 24-hour local minute <-> UTC round-trip for half-hour offset timezone (Asia/Kolkata UTC+05:30)
+        val istZone = java.time.ZoneId.of("Asia/Kolkata")
+        val refUtc = utcDateMillis(2026, Calendar.OCTOBER, 10, 12, 0)
+        val scrubbedUtc = OrbitalAstronomy.localMinuteToUtcMillis(refUtc, istZone, 14f * 60f + 30f)
+        val roundTripped = OrbitalAstronomy.utcMillisToLocalMinute(scrubbedUtc, istZone)
+        assertEquals(14f * 60f + 30f, roundTripped, 0.2f)
+    }
+
+    @Test
+    fun earthGeographyCoversEverySelectableCountryAndExcludesMajorOceans() {
+        val failedCountries = OrbitalCountries.countries.filterNot { c ->
+            EarthGeographyData.isLandPoint(c.latDeg, c.lonDeg)
+        }
+        assertTrue(
+            "Every selectable country must lie inside Earth's land polygons; failed: ${failedCountries.map { "${it.name}(${it.latDeg},${it.lonDeg})" }}",
+            failedCountries.isEmpty(),
+        )
+
+        // Major oceans and inland seas must resolve to water
+        val waterPoints = listOf(
+            "Pacific Ocean" to (0.0 to -140.0),
+            "North Atlantic" to (32.0 to -45.0),
+            "South Atlantic" to (-25.0 to -18.0),
+            "Indian Ocean" to (-15.0 to 75.0),
+            "Southern Ocean" to (-58.0 to 20.0),
+            "Caspian Sea" to (42.0 to 50.5),
+            "Lake Victoria" to (-1.2 to 33.0),
+        )
+        for ((name, coords) in waterPoints) {
+            assertFalse(
+                "$name (${coords.first}, ${coords.second}) should be water",
+                EarthGeographyData.isLandPoint(coords.first, coords.second),
+            )
+        }
+    }
+
+    @Test
+    fun orbitalHorizonIsFeaturedAndPassesAgslAndConfigContracts() {
+        assertEquals(WallpaperPreset.LIVE_ORBITAL_HORIZON, WallpaperPreset.entries.first())
+        assertTrue(WallpaperPreset.LIVE_ORBITAL_HORIZON.isFeatured)
+        assertTrue(WallpaperPreset.LIVE_ORBITAL_HORIZON.isLive)
+        assertTrue(WallpaperPreset.LIVE_BLACK_HOLE.isFeatured)
+        assertFalse(WallpaperPreset.LIVE_NEBULA_FORGE.isFeatured)
+
+        // Config clamping & unknown country fallback
+        val clamped = OrbitalHorizonConfig(
+            countryId = "atlantis",
+            syncWithTime = false,
+            manualMinutes = 9999f,
+            atmosphere = -1f,
+            clouds = 4f,
+            altitude = -0.5f,
+            stars = 2f,
+            aurora = -2f,
+            horizon = 5f,
+        ).clamped()
+        assertEquals(OrbitalCountries.AUTO_ID, clamped.countryId)
+        assertEquals(1439.9f, clamped.manualMinutes, 0.01f)
+        assertEquals(0f, clamped.atmosphere, 0.0001f)
+        assertEquals(1f, clamped.clouds, 0.0001f)
+        assertEquals(0f, clamped.altitude, 0.0001f)
+        assertEquals(1f, clamped.stars, 0.0001f)
+        assertEquals(0f, clamped.aurora, 0.0001f)
+        assertEquals(1f, clamped.horizon, 0.0001f)
+
+        // Timezone matching in Auto mode
+        assertEquals("in", OrbitalCountries.matchCountryForTimeZone("Asia/Kolkata").id)
+        assertEquals("jp", OrbitalCountries.matchCountryForTimeZone("Asia/Tokyo").id)
+        assertEquals("gb", OrbitalCountries.matchCountryForTimeZone("Europe/London").id)
+        assertEquals("us", OrbitalCountries.matchCountryForTimeZone("America/New_York").id)
+
+        // Orbital Horizon AGSL contract verification
+        val src = OrbitalHorizonRenderer.ORBITAL_HORIZON_AGSL
+        val requiredUniforms = listOf(
+            "uniform shader uEarthDay;",
+            "uniform shader uEarthNight;",
+            "uniform shader uEarthClouds;",
+            "uniform float2 uResolution;",
+            "uniform float2 uTexSize;",
+            "uniform float2 uCloudSize;",
+            "uniform float uTime;",
+            "uniform float3 uCamPos;",
+            "uniform float3 uCamFwd;",
+            "uniform float3 uCamRight;",
+            "uniform float3 uCamUp;",
+            "uniform float3 uSunDir;",
+            "uniform float3 uMoonDir;",
+            "uniform float uGmst;",
+            "uniform float uAtmosphere;",
+            "uniform float uClouds;",
+            "uniform float uStars;",
+            "uniform float uAurora;",
+        )
+        val forbiddenTokens = listOf(
+            "dFdx(", "dFdy(", "fwidth(", "vec2(", "vec3(", "vec4(", "gl_FragCoord", "gl_FragColor",
+        )
+        assertTrue(src.contains("half4 main(float2 fragCoord)"))
+        for (u in requiredUniforms) {
+            assertTrue("Orbital Horizon AGSL missing uniform: $u", src.contains(u))
+        }
+        for (bad in forbiddenTokens) {
+            assertFalse("Orbital Horizon AGSL contains forbidden token: $bad", src.contains(bad))
+        }
+        val powLines = src.lines().filter { it.contains("pow(") && !it.trim().startsWith("//") }
+        for (line in powLines) {
+            assertTrue("Orbital Horizon AGSL has unguarded pow() base: ${line.trim()}", line.contains("pow(max("))
+        }
+        assertEquals("Orbital Horizon AGSL unbalanced braces", src.count { it == '{' }, src.count { it == '}' })
+        assertEquals("Orbital Horizon AGSL unbalanced parens", src.count { it == '(' }, src.count { it == ')' })
     }
 }

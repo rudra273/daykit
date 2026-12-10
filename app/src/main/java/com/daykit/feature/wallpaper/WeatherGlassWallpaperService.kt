@@ -132,6 +132,7 @@ class WeatherGlassWallpaperService : WallpaperService() {
         private var widgetSlots: List<WallpaperWidgetSlot> = WallpaperLayoutPrefs.loadSlots(applicationContext)
         private var activePreset: WallpaperPreset? = WallpaperPreset.fromId(WeatherPrefs.wallpaperPresetId(applicationContext))
         private var blackHoleConfig: BlackHoleConfig = BlackHolePrefs.load(applicationContext)
+        private var orbitalConfig: OrbitalHorizonConfig = OrbitalHorizonPrefs.load(applicationContext)
         private var shaderConfigs: Map<WallpaperPreset, ShaderWallpaperConfig> = ShaderWallpaperPrefs.loadAll(applicationContext)
         private var loadedPhotoVersion: Long = -1L
 
@@ -172,6 +173,7 @@ class WeatherGlassWallpaperService : WallpaperService() {
             if (key == null ||
                 key.startsWith("wallpaper_") ||
                 key.startsWith("bh_") ||
+                key.startsWith("oh_") ||
                 key.startsWith("sw_") ||
                 key.startsWith("wl_") ||
                 key in WEATHER_KEYS
@@ -386,14 +388,15 @@ class WeatherGlassWallpaperService : WallpaperService() {
         private fun scheduleNextStaticTick() {
             mainHandler.removeCallbacks(staticTickRunnable)
             if (!visible || needsContinuousFrames()) return
-            val hasTimeSensitiveWidget = widgetSlots.any {
-                it.type == DailyWidgetType.RADIAL_DIAL_CLOCK ||
-                    it.type == DailyWidgetType.LIQUID_GLASS_CLOCK ||
-                    it.type == DailyWidgetType.SOLAR_ARC ||
-                    it.type == DailyWidgetType.BENTO_AGENDA ||
-                    it.type == DailyWidgetType.BENTO_BATTERY ||
-                    it.type == DailyWidgetType.STEPS_BAR_CHART
-            }
+            val hasTimeSensitiveWidget = (activePreset == WallpaperPreset.LIVE_ORBITAL_HORIZON && orbitalConfig.syncWithTime) ||
+                widgetSlots.any {
+                    it.type == DailyWidgetType.RADIAL_DIAL_CLOCK ||
+                        it.type == DailyWidgetType.LIQUID_GLASS_CLOCK ||
+                        it.type == DailyWidgetType.SOLAR_ARC ||
+                        it.type == DailyWidgetType.BENTO_AGENDA ||
+                        it.type == DailyWidgetType.BENTO_BATTERY ||
+                        it.type == DailyWidgetType.STEPS_BAR_CHART
+                }
             if (!hasTimeSensitiveWidget) return
             val now = System.currentTimeMillis()
             val delayMs = (60_000L - (now % 60_000L) + 120L).coerceIn(500L, 60_500L)
@@ -410,12 +413,12 @@ class WeatherGlassWallpaperService : WallpaperService() {
             widgetSlots = WallpaperLayoutPrefs.loadSlots(applicationContext)
             activePreset = WallpaperPreset.fromId(WeatherPrefs.wallpaperPresetId(applicationContext))
             blackHoleConfig = BlackHolePrefs.load(applicationContext)
+            orbitalConfig = OrbitalHorizonPrefs.load(applicationContext)
             shaderConfigs = ShaderWallpaperPrefs.loadAll(applicationContext)
             reloadWallpaperPhotoAsync(force = false)
             refreshWidgetDataIfNeeded(System.currentTimeMillis())
             updateWeatherSyncUse(
-                !isPreview && (activePreset == WallpaperPreset.LIVE_ORBITAL_HORIZON ||
-                    widgetSlots.any { it.type == DailyWidgetType.GLASS_WEATHER || it.type == DailyWidgetType.SOLAR_ARC }),
+                !isPreview && widgetSlots.any { it.type == DailyWidgetType.GLASS_WEATHER || it.type == DailyWidgetType.SOLAR_ARC },
             )
             if (visible) {
                 startAppropriateLoop()
@@ -560,9 +563,6 @@ class WeatherGlassWallpaperService : WallpaperService() {
             }
 
             val nowMillis = System.currentTimeMillis()
-            if (activePreset == WallpaperPreset.LIVE_ORBITAL_HORIZON) {
-                refreshWidgetDataIfNeeded(nowMillis)
-            }
 
             // 1. Full-screen background
             val preset = activePreset
@@ -577,9 +577,15 @@ class WeatherGlassWallpaperService : WallpaperService() {
                         height = h,
                         timeSeconds = if (reduceMotion) 1.8f else elapsedSeconds,
                         blackHoleConfig = blackHoleConfig,
+                        orbitalConfig = orbitalConfig,
                         shaderConfig = shaderConfigs[preset],
                         pageOffset = if (seenOffsetChange) pageXOffset else 0.5f,
                         solarProgress = cachedSolar.curveProgress,
+                        nowUtcMillis = nowMillis,
+                        weatherLat = if (snapshot.isLiveSynced) snapshot.latitude else null,
+                        weatherLon = if (snapshot.isLiveSynced) snapshot.longitude else null,
+                        weatherCity = if (snapshot.isLiveSynced) snapshot.city else null,
+                        context = applicationContext,
                     )
                 }
                 photo != null && !photo.isRecycled -> {

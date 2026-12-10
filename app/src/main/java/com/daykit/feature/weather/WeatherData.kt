@@ -785,8 +785,6 @@ class WeatherSyncWorker(
                 homeMatches || lockMatches
             }.getOrDefault(false)
             if (!isOurWallpaper) return false
-            val preset = WallpaperPreset.fromId(WeatherPrefs.wallpaperPresetId(appCtx))
-            if (preset == WallpaperPreset.LIVE_ORBITAL_HORIZON) return true
             val slots = WallpaperLayoutPrefs.loadSlots(appCtx)
             return slots.any { it.type == DailyWidgetType.GLASS_WEATHER || it.type == DailyWidgetType.SOLAR_ARC }
         }
