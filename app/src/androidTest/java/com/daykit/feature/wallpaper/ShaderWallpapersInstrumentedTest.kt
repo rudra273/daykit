@@ -104,4 +104,97 @@ class ShaderWallpapersInstrumentedTest {
             ShaderWallpaperPrefs.save(context, preset, original)
         }
     }
+
+    @Test
+    fun orbitalHorizonAgslCompilesBindsEarthShadersRendersAndPersists() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val earthTex = EarthMapGenerator.getOrCreate(context)
+        assertTrue("Expected real NASA satellite imagery to load", earthTex.isNasaImagery)
+        assertEquals(2048, earthTex.width)
+        assertEquals(1024, earthTex.height)
+        assertEquals(1024, earthTex.cloudWidth)
+        assertEquals(512, earthTex.cloudHeight)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val shader = try {
+                RuntimeShader(OrbitalHorizonRenderer.ORBITAL_HORIZON_AGSL)
+            } catch (t: Throwable) {
+                throw AssertionError("Orbital Horizon AGSL compilation failed: ${t.message}", t)
+            }
+            val cfg = OrbitalHorizonConfig(countryId = "in", syncWithTime = false, manualMinutes = 600f)
+            val frame = OrbitalHorizonRenderer.resolveFrame(cfg)
+            try {
+                shader.setInputShader("uEarthDay", earthTex.dayShader)
+                shader.setInputShader("uEarthNight", earthTex.nightShader)
+                shader.setInputShader("uEarthClouds", earthTex.cloudsShader)
+                shader.setFloatUniform("uResolution", 1080f, 2400f)
+                shader.setFloatUniform("uTexSize", earthTex.width.toFloat(), earthTex.height.toFloat())
+                shader.setFloatUniform("uCloudSize", earthTex.cloudWidth.toFloat(), earthTex.cloudHeight.toFloat())
+                shader.setFloatUniform("uTime", 2.5f)
+                shader.setFloatUniform("uCamPos", frame.camera.camPos[0], frame.camera.camPos[1], frame.camera.camPos[2])
+                shader.setFloatUniform("uCamFwd", frame.camera.camFwd[0], frame.camera.camFwd[1], frame.camera.camFwd[2])
+                shader.setFloatUniform("uCamRight", frame.camera.camRight[0], frame.camera.camRight[1], frame.camera.camRight[2])
+                shader.setFloatUniform("uCamUp", frame.camera.camUp[0], frame.camera.camUp[1], frame.camera.camUp[2])
+                shader.setFloatUniform("uSunDir", frame.astro.sunDirEcef[0], frame.astro.sunDirEcef[1], frame.astro.sunDirEcef[2])
+                shader.setFloatUniform("uMoonDir", frame.astro.moonDirEcef[0], frame.astro.moonDirEcef[1], frame.astro.moonDirEcef[2])
+                shader.setFloatUniform("uGmst", frame.astro.gmstRad.toFloat())
+                shader.setFloatUniform("uAtmosphere", cfg.atmosphere)
+                shader.setFloatUniform("uClouds", cfg.clouds)
+                shader.setFloatUniform("uStars", cfg.stars)
+                shader.setFloatUniform("uAurora", cfg.aurora)
+            } catch (t: Throwable) {
+                throw AssertionError("Orbital Horizon AGSL uniform binding failed: ${t.message}", t)
+            }
+        }
+
+        // Software fallback / thumbnail render produces rich variation using NASA imagery
+        val bmp = LiquidGlassWallpaperRenderer.renderBitmap(
+            preset = WallpaperPreset.LIVE_ORBITAL_HORIZON,
+            width = 200,
+            height = 132,
+            orbitalConfig = OrbitalHorizonConfig(countryId = "in", syncWithTime = false, manualMinutes = 540f),
+            context = context,
+        )
+        try {
+            val pixels = IntArray(bmp.width * bmp.height)
+            bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+            val distinctColors = pixels.toHashSet().size
+            assertTrue("Orbital Horizon fallback should have rich Earth colors (found $distinctColors)", distinctColors > 24)
+        } finally {
+            bmp.recycle()
+        }
+
+        // Prefs round-trip and reset
+        val original = OrbitalHorizonPrefs.load(context)
+        try {
+            val custom = OrbitalHorizonConfig(
+                countryId = "jp",
+                syncWithTime = false,
+                manualMinutes = 1110f,
+                atmosphere = 0.82f,
+                clouds = 0.34f,
+                altitude = 0.72f,
+                stars = 0.91f,
+                aurora = 0.45f,
+                horizon = 0.62f,
+            )
+            OrbitalHorizonPrefs.save(context, custom)
+            val loaded = OrbitalHorizonPrefs.load(context)
+            assertEquals("jp", loaded.countryId)
+            assertEquals(false, loaded.syncWithTime)
+            assertEquals(1110f, loaded.manualMinutes, 0.1f)
+            assertEquals(0.82f, loaded.atmosphere, 0.001f)
+            assertEquals(0.34f, loaded.clouds, 0.001f)
+            assertEquals(0.72f, loaded.altitude, 0.001f)
+            assertEquals(0.91f, loaded.stars, 0.001f)
+            assertEquals(0.45f, loaded.aurora, 0.001f)
+            assertEquals(0.62f, loaded.horizon, 0.001f)
+
+            val reset = OrbitalHorizonPrefs.reset(context)
+            assertEquals(OrbitalCountries.AUTO_ID, reset.countryId)
+            assertTrue(reset.syncWithTime)
+        } finally {
+            OrbitalHorizonPrefs.save(context, original)
+        }
+    }
 }

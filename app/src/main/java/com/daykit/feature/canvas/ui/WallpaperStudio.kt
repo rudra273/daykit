@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -105,6 +106,8 @@ import com.daykit.feature.wallpaper.BlackHoleConfig
 import com.daykit.feature.wallpaper.BlackHolePalette
 import com.daykit.feature.wallpaper.BlackHolePrefs
 import com.daykit.feature.wallpaper.LiquidGlassWallpaperRenderer
+import com.daykit.feature.wallpaper.OrbitalHorizonConfig
+import com.daykit.feature.wallpaper.OrbitalHorizonPrefs
 import com.daykit.feature.wallpaper.ShaderWallpaperConfig
 import com.daykit.feature.wallpaper.ShaderWallpaperPrefs
 import com.daykit.feature.wallpaper.ShaderWallpaperRegistry
@@ -178,11 +181,15 @@ fun WallpaperStudioSection(
     var onlyOnFirstPage by remember { mutableStateOf(WeatherPrefs.onlyOnFirstPage(context)) }
     var wallpaperDim by remember { mutableFloatStateOf(WeatherPrefs.wallpaperDim(context)) }
     var blackHoleConfig by remember { mutableStateOf(BlackHolePrefs.load(context)) }
+    var orbitalConfig by remember { mutableStateOf(OrbitalHorizonPrefs.load(context)) }
     var shaderConfigs by remember { mutableStateOf(ShaderWallpaperPrefs.loadAll(context)) }
     var showBlackHoleControls by remember { mutableStateOf(selectedPreset == WallpaperPreset.LIVE_BLACK_HOLE) }
+    var showOrbitalControls by remember { mutableStateOf(selectedPreset == WallpaperPreset.LIVE_ORBITAL_HORIZON) }
     var showShaderControls by remember { mutableStateOf(selectedPreset?.hasShaderStudio == true) }
     var activeBhParam by remember { mutableStateOf(BlackHoleTuneParam.SIZE) }
+    var activeOrbitalParam by remember { mutableStateOf(OrbitalTuneParam.TIME) }
     var activeShaderParamIdx by remember { mutableIntStateOf(0) }
+    var showCountryPickerSheet by remember { mutableStateOf(false) }
     var showSafeZones by remember { mutableStateOf(false) }
     var showDimSlider by remember { mutableStateOf(false) }
     var slots by remember { mutableStateOf(WallpaperLayoutPrefs.loadSlots(context)) }
@@ -327,9 +334,13 @@ fun WallpaperStudioSection(
         selectedPreset = preset
         showDimSlider = false
         showBlackHoleControls = preset == WallpaperPreset.LIVE_BLACK_HOLE
+        showOrbitalControls = preset == WallpaperPreset.LIVE_ORBITAL_HORIZON
         showShaderControls = preset.hasShaderStudio
         activeShaderParamIdx = 0
-        if (preset == WallpaperPreset.LIVE_BLACK_HOLE || preset.hasShaderStudio) {
+        if (preset == WallpaperPreset.LIVE_BLACK_HOLE ||
+            preset == WallpaperPreset.LIVE_ORBITAL_HORIZON ||
+            preset.hasShaderStudio
+        ) {
             selectedUid = null
         }
         WeatherPrefs.setWallpaperPreset(context, preset.id)
@@ -340,6 +351,12 @@ fun WallpaperStudioSection(
         val next = transform(blackHoleConfig).clamped()
         blackHoleConfig = next
         BlackHolePrefs.save(context, next)
+    }
+
+    fun updateOrbitalConfig(transform: (OrbitalHorizonConfig) -> OrbitalHorizonConfig) {
+        val next = transform(orbitalConfig).clamped()
+        orbitalConfig = next
+        OrbitalHorizonPrefs.save(context, next)
     }
 
     fun updateShaderConfig(
@@ -484,9 +501,15 @@ fun WallpaperStudioSection(
                             height = size.height,
                             timeSeconds = liveAnimSeconds,
                             blackHoleConfig = blackHoleConfig,
+                            orbitalConfig = orbitalConfig,
                             shaderConfig = shaderConfigs[activeLivePreset],
                             pageOffset = 0.5f,
                             solarProgress = solarState.curveProgress,
+                            nowUtcMillis = if (reduceMotion) minuteNowMillis else System.currentTimeMillis(),
+                            weatherLat = if (snapshot.isLiveSynced) snapshot.latitude else null,
+                            weatherLon = if (snapshot.isLiveSynced) snapshot.longitude else null,
+                            weatherCity = if (snapshot.isLiveSynced) snapshot.city else null,
+                            context = context,
                         )
                     }
                 }
@@ -709,10 +732,11 @@ fun WallpaperStudioSection(
 
         Spacer(Modifier.height(Spacing.sm))
 
-        // DayKit procedural Liquid Glass & GPU Shader wallpapers + User Photo
+        // DayKit featured & procedural Liquid Glass + GPU Shader wallpapers + User Photo
         WallpaperBackdropStrip(
             selectedPreset = selectedPreset,
             blackHoleConfig = blackHoleConfig,
+            orbitalConfig = orbitalConfig,
             shaderConfigs = shaderConfigs,
             hasPhoto = hasWallpaperPhoto,
             photoThumb = photoThumbBitmap,
@@ -735,7 +759,20 @@ fun WallpaperStudioSection(
                 selected = true,
                 onClick = { showAddWidgetSheet = true },
             )
-            if (selectedPreset == WallpaperPreset.LIVE_BLACK_HOLE) {
+            if (selectedPreset == WallpaperPreset.LIVE_ORBITAL_HORIZON) {
+                FilterChipButton(
+                    text = "Tune Orbital Horizon",
+                    selected = showOrbitalControls && selectedUid == null,
+                    onClick = {
+                        if (selectedUid != null) {
+                            selectedUid = null
+                            showOrbitalControls = true
+                        } else {
+                            showOrbitalControls = !showOrbitalControls
+                        }
+                    },
+                )
+            } else if (selectedPreset == WallpaperPreset.LIVE_BLACK_HOLE) {
                 FilterChipButton(
                     text = "Tune Black Hole",
                     selected = showBlackHoleControls && selectedUid == null,
@@ -889,6 +926,25 @@ fun WallpaperStudioSection(
                     updateSlot(selectedSlot.uid) { it.copy(widthFraction = nextW) }
                 },
                 modifier = Modifier.fillMaxWidth(),
+            )
+        } else if (selectedPreset == WallpaperPreset.LIVE_ORBITAL_HORIZON && showOrbitalControls) {
+            Spacer(Modifier.height(Spacing.xs))
+            OrbitalHorizonControlsPanel(
+                config = orbitalConfig,
+                activeParam = activeOrbitalParam,
+                nowUtcMillis = minuteNowMillis,
+                weatherLat = if (snapshot.isLiveSynced) snapshot.latitude else null,
+                weatherLon = if (snapshot.isLiveSynced) snapshot.longitude else null,
+                weatherCity = if (snapshot.isLiveSynced) snapshot.city else null,
+                onSelectParam = { activeOrbitalParam = it },
+                onUpdate = ::updateOrbitalConfig,
+                onOpenCountryPicker = { showCountryPickerSheet = true },
+                onReset = {
+                    val reset = OrbitalHorizonPrefs.reset(context)
+                    orbitalConfig = reset
+                    activeOrbitalParam = OrbitalTuneParam.TIME
+                    onShowMessage("Orbital Horizon reset to live Earth default")
+                },
             )
         } else if (selectedPreset == WallpaperPreset.LIVE_BLACK_HOLE && showBlackHoleControls) {
             Spacer(Modifier.height(Spacing.xs))
@@ -1046,6 +1102,25 @@ fun WallpaperStudioSection(
                 modifier = Modifier.weight(1.35f),
             )
         }
+    }
+
+    if (showCountryPickerSheet) {
+        OrbitalCountryPickerSheet(
+            selectedCountryId = orbitalConfig.countryId,
+            nowUtcMillis = minuteNowMillis,
+            onDismiss = { showCountryPickerSheet = false },
+            onSelectCountry = { country ->
+                showCountryPickerSheet = false
+                updateOrbitalConfig { it.copy(countryId = country.id) }
+                onShowMessage(
+                    when (country.id) {
+                        com.daykit.feature.wallpaper.OrbitalCountries.AUTO_ID -> "Orbital view synced to your local region"
+                        com.daykit.feature.wallpaper.OrbitalCountries.FREE_ORBIT_ID -> "Switched to continuous 51.6° ISS orbit"
+                        else -> "Orbital camera centered over ${country.name}"
+                    },
+                )
+            },
+        )
     }
 
     if (showAddWidgetSheet) {
@@ -1360,23 +1435,31 @@ private fun ShaderWallpaperControlsPanel(
 private fun WallpaperBackdropStrip(
     selectedPreset: WallpaperPreset?,
     blackHoleConfig: BlackHoleConfig,
+    orbitalConfig: OrbitalHorizonConfig,
     shaderConfigs: Map<WallpaperPreset, ShaderWallpaperConfig>,
     hasPhoto: Boolean,
     photoThumb: Bitmap?,
     onSelectPreset: (WallpaperPreset) -> Unit,
     onSelectPhoto: () -> Unit,
 ) {
+    val context = LocalContext.current
     var presetThumbs by remember { mutableStateOf<Map<WallpaperPreset, ImageBitmap>>(emptyMap()) }
-    val paletteSignature = remember(blackHoleConfig.palette, shaderConfigs) {
-        blackHoleConfig.palette.id + "|" + shaderConfigs.entries.joinToString(",") { "${it.key.id}:${it.value.paletteId}" }
+    val paletteSignature = remember(blackHoleConfig.palette, orbitalConfig.countryId, shaderConfigs) {
+        blackHoleConfig.palette.id + "|" + orbitalConfig.countryId + "|" +
+            shaderConfigs.entries.joinToString(",") { "${it.key.id}:${it.value.paletteId}" }
     }
     LaunchedEffect(paletteSignature) {
         presetThumbs = withContext(Dispatchers.Default) {
+            val heroOrbital = orbitalConfig.copy(
+                syncWithTime = false,
+                manualMinutes = 510f, // Crisp golden-morning orbital light for swatch card clarity
+                altitude = 0.42f,
+                horizon = 0.56f,
+            )
             WallpaperPreset.entries.associateWith { preset ->
                 val thumbShaderCfg = ShaderWallpaperRegistry.specFor(preset)?.let { spec ->
                     val activePalId = shaderConfigs[preset]?.paletteId ?: spec.palettes.first().id
-                    val base = spec.defaultConfig().copy(paletteId = activePalId)
-                    if (preset == WallpaperPreset.LIVE_ORBITAL_HORIZON) base.copy(p1 = 0.32f) else base
+                    spec.defaultConfig().copy(paletteId = activePalId)
                 }
                 LiquidGlassWallpaperRenderer.renderBitmap(
                     preset = preset,
@@ -1384,7 +1467,9 @@ private fun WallpaperBackdropStrip(
                     height = 132,
                     timeSeconds = 1.8f,
                     blackHoleConfig = blackHoleConfig.copy(size = 1.15f, offsetY = 0f),
+                    orbitalConfig = heroOrbital,
                     shaderConfig = thumbShaderCfg,
+                    context = context,
                 ).asImageBitmap()
             }
         }
@@ -1401,14 +1486,14 @@ private fun WallpaperBackdropStrip(
         WallpaperPreset.entries.forEach { preset ->
             val isSelected = selectedPreset == preset
             val presetIsDark = preset.effectiveIsDark(shaderConfigs[preset])
-            val borderColor = if (isSelected) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.extendedColors.divider
+            val borderColor = when {
+                isSelected -> MaterialTheme.colorScheme.primary
+                preset.isFeatured -> Color(0xFFFFCA68).copy(alpha = 0.52f)
+                else -> MaterialTheme.extendedColors.divider
             }
             Box(
                 modifier = Modifier
-                    .width(106.dp)
+                    .width(if (preset.isFeatured) 114.dp else 106.dp)
                     .height(62.dp)
                     .clip(cardShape)
                     .background(if (presetIsDark) Color(0xFF0A1128) else Color(0xFF458CE0))
@@ -1446,12 +1531,28 @@ private fun WallpaperBackdropStrip(
                     Row(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.44f))
+                            .background(
+                                if (preset.isFeatured) Color(0xCC1E1608) else Color.Black.copy(alpha = 0.44f),
+                            )
+                            .then(
+                                if (preset.isFeatured) {
+                                    Modifier.border(0.75.dp, Color(0xAAFFCA68), CircleShape)
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .padding(horizontal = 5.dp, vertical = 1.5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        if (preset.isLive) {
+                        if (preset.isFeatured) {
+                            Icon(
+                                imageVector = Icons.Rounded.Star,
+                                contentDescription = null,
+                                tint = Color(0xFFFFD166),
+                                modifier = Modifier.size(9.dp),
+                            )
+                        } else if (preset.isLive) {
                             Icon(
                                 imageVector = Icons.Rounded.AutoAwesome,
                                 contentDescription = null,
@@ -1460,8 +1561,12 @@ private fun WallpaperBackdropStrip(
                             )
                         }
                         Text(
-                            text = if (preset.isLive) "Live" else "Static",
-                            color = Color.White,
+                            text = when {
+                                preset.isFeatured -> "Featured"
+                                preset.isLive -> "Live"
+                                else -> "Static"
+                            },
+                            color = if (preset.isFeatured) Color(0xFFFFE4A3) else Color.White,
                             fontSize = 8.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
