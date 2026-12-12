@@ -389,6 +389,7 @@ class WeatherGlassWallpaperService : WallpaperService() {
             mainHandler.removeCallbacks(staticTickRunnable)
             if (!visible || needsContinuousFrames()) return
             val hasTimeSensitiveWidget = (activePreset == WallpaperPreset.LIVE_ORBITAL_HORIZON && orbitalConfig.syncWithTime) ||
+                activePreset == WallpaperPreset.LIVE_RAIN_GLASS ||
                 widgetSlots.any {
                     it.type == DailyWidgetType.RADIAL_DIAL_CLOCK ||
                         it.type == DailyWidgetType.LIQUID_GLASS_CLOCK ||
@@ -418,7 +419,10 @@ class WeatherGlassWallpaperService : WallpaperService() {
             reloadWallpaperPhotoAsync(force = false)
             refreshWidgetDataIfNeeded(System.currentTimeMillis())
             updateWeatherSyncUse(
-                !isPreview && widgetSlots.any { it.type == DailyWidgetType.GLASS_WEATHER || it.type == DailyWidgetType.SOLAR_ARC },
+                !isPreview && (
+                    activePreset == WallpaperPreset.LIVE_RAIN_GLASS ||
+                        widgetSlots.any { it.type == DailyWidgetType.GLASS_WEATHER || it.type == DailyWidgetType.SOLAR_ARC }
+                    ),
             )
             if (visible) {
                 startAppropriateLoop()
@@ -586,6 +590,9 @@ class WeatherGlassWallpaperService : WallpaperService() {
                         weatherLon = if (snapshot.isLiveSynced) snapshot.longitude else null,
                         weatherCity = if (snapshot.isLiveSynced) snapshot.city else null,
                         context = applicationContext,
+                        weatherIntensity = t,
+                        weatherWind = wind,
+                        isNight = isNightCached(nowMillis),
                     )
                 }
                 photo != null && !photo.isRecycled -> {

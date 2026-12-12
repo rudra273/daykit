@@ -2,10 +2,10 @@ package com.daykit.feature.canvas.ui
 
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
-import android.content.Context
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,10 +21,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -55,7 +57,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -67,8 +72,8 @@ import com.daykit.core.designsystem.components.AccentIconTile
 import com.daykit.core.designsystem.components.AppCard
 import com.daykit.core.designsystem.components.AppTopBar
 import com.daykit.core.designsystem.components.BetaBadge
+import com.daykit.core.designsystem.components.FilterChipButton
 import com.daykit.core.designsystem.components.PrimaryButton
-import com.daykit.core.designsystem.components.SectionHeader
 import com.daykit.core.designsystem.components.SegmentedControl
 import com.daykit.core.designsystem.extendedColors
 import com.daykit.core.designsystem.isAppInDarkTheme
@@ -82,9 +87,14 @@ import com.daykit.feature.widget.ReminderWidgetProvider
 import kotlinx.coroutines.launch
 
 private enum class CanvasSection(val label: String) {
-    DayKitWidgets("DayKit"),
-    DailyWidgets("Daily"),
     Wallpapers("Wallpapers"),
+    Widgets("Widgets"),
+}
+
+private enum class WidgetCategoryFilter(val label: String) {
+    ALL("All"),
+    DAYKIT("DayKit"),
+    DAILY("Daily"),
 }
 
 private data class CanvasWidgetItem(
@@ -105,8 +115,9 @@ fun CanvasScreen(
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
-    var selectedSection by rememberSaveable { mutableStateOf(CanvasSection.DayKitWidgets) }
+    var selectedSection by rememberSaveable { mutableStateOf(CanvasSection.Wallpapers) }
+    var selectedWidgetCategory by rememberSaveable { mutableStateOf(WidgetCategoryFilter.ALL) }
+    var selectedDailyFilter by rememberSaveable { mutableStateOf(DailyWidgetFilter.ALL) }
     var refreshTrigger by remember { mutableIntStateOf(0) }
 
     // Refresh active widget counts when returning from the home screen pin dialog.
@@ -205,8 +216,6 @@ fun CanvasScreen(
         }
     }
 
-    fun requestPinWidget(item: CanvasWidgetItem) = requestPinProvider(item.providerClass)
-
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -246,55 +255,24 @@ fun CanvasScreen(
             )
 
             when (selectedSection) {
-                CanvasSection.DayKitWidgets -> {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = Spacing.lg,
-                            end = Spacing.lg,
-                            top = Spacing.xs,
-                            bottom = Spacing.xxl,
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(Spacing.md),
-                    ) {
-                        item {
-                            CanvasHeroCard(
-                                totalAvailable = dayKitWidgets.size,
-                                totalPinned = activeCounts.values.count { it > 0 },
-                            )
-                        }
-
-                        item {
-                            SectionHeader(text = "Available widgets")
-                        }
-
-                        items(dayKitWidgets, key = { it.id }) { widget ->
-                            WidgetCatalogCard(
-                                item = widget,
-                                pinnedCount = activeCounts[widget.id] ?: 0,
-                                onPin = { requestPinWidget(widget) },
-                            )
-                        }
-
-                        item {
-                            HowToAddWidgetCard()
-                        }
-                    }
-                }
-
-                CanvasSection.DailyWidgets -> {
-                    DailyWidgetsGallery(
+                CanvasSection.Wallpapers -> {
+                    WallpaperStudioSection(
                         refreshTrigger = refreshTrigger,
-                        onPinProvider = ::requestPinProvider,
                         onShowMessage = ::showSnack,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
 
-                CanvasSection.Wallpapers -> {
-                    WallpaperStudioSection(
+                CanvasSection.Widgets -> {
+                    CanvasWidgetsTab(
+                        dayKitWidgets = dayKitWidgets,
+                        dayKitActiveCounts = activeCounts,
                         refreshTrigger = refreshTrigger,
+                        selectedCategory = selectedWidgetCategory,
+                        onSelectCategory = { selectedWidgetCategory = it },
+                        dailyFilter = selectedDailyFilter,
+                        onSelectDailyFilter = { selectedDailyFilter = it },
+                        onPinProvider = ::requestPinProvider,
                         onShowMessage = ::showSnack,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -305,32 +283,265 @@ fun CanvasScreen(
 }
 
 @Composable
-private fun CanvasHeroCard(
-    totalAvailable: Int,
-    totalPinned: Int,
+private fun CanvasWidgetsTab(
+    dayKitWidgets: List<CanvasWidgetItem>,
+    dayKitActiveCounts: Map<String, Int>,
+    refreshTrigger: Int,
+    selectedCategory: WidgetCategoryFilter,
+    onSelectCategory: (WidgetCategoryFilter) -> Unit,
+    dailyFilter: DailyWidgetFilter,
+    onSelectDailyFilter: (DailyWidgetFilter) -> Unit,
+    onPinProvider: (Class<*>) -> Unit,
+    onShowMessage: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    AppCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            AccentIconTile(
-                icon = Icons.Rounded.Widgets,
-                accent = MaterialTheme.extendedColors.accents.purple,
-                size = 44.dp,
-                iconSize = 24.dp,
-            )
-            Spacer(Modifier.width(Spacing.md))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = "DayKit on your Home Screen",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = "$totalAvailable tool widgets ready · $totalPinned active on home screen",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.extendedColors.textMuted,
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val dailyState = rememberDailyWidgetsGalleryState(
+        refreshTrigger = refreshTrigger,
+        filter = dailyFilter,
+        onShowMessage = onShowMessage,
+    )
+
+    val dayKitPinnedTypes = remember(dayKitActiveCounts) {
+        dayKitActiveCounts.values.count { it > 0 }
+    }
+    val showDayKit = selectedCategory == WidgetCategoryFilter.ALL || selectedCategory == WidgetCategoryFilter.DAYKIT
+    val showDaily = selectedCategory == WidgetCategoryFilter.ALL || selectedCategory == WidgetCategoryFilter.DAILY
+
+    Column(modifier = modifier) {
+        // Quick category filter bar: jump between All, DayKit Tools, and Daily Widgets
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            WidgetCategoryFilter.entries.forEach { category ->
+                val count = when (category) {
+                    WidgetCategoryFilter.ALL -> dayKitWidgets.size + dailyState.allWidgets.size
+                    WidgetCategoryFilter.DAYKIT -> dayKitWidgets.size
+                    WidgetCategoryFilter.DAILY -> dailyState.allWidgets.size
+                }
+                FilterChipButton(
+                    text = "${category.label} ($count)",
+                    selected = selectedCategory == category,
+                    onClick = {
+                        if (selectedCategory != category) {
+                            onSelectCategory(category)
+                            scope.launch { listState.scrollToItem(0) }
+                        }
+                    },
                 )
             }
         }
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = Spacing.lg,
+                end = Spacing.lg,
+                top = Spacing.xs,
+                bottom = Spacing.xxl,
+            ),
+            verticalArrangement = Arrangement.spacedBy(Spacing.md),
+        ) {
+            if (showDayKit) {
+                item(key = "section-daykit-banner") {
+                    WidgetSectionBanner(
+                        title = "DayKit Tools",
+                        subtitle = "Home screen controls for your DayKit tools",
+                        icon = Icons.Rounded.Widgets,
+                        accent = MaterialTheme.extendedColors.accents.purple,
+                        totalCount = dayKitWidgets.size,
+                        pinnedCount = dayKitPinnedTypes,
+                    )
+                }
+
+                items(dayKitWidgets, key = { "daykit-${it.id}" }) { widget ->
+                    WidgetCatalogCard(
+                        item = widget,
+                        pinnedCount = dayKitActiveCounts[widget.id] ?: 0,
+                        onPin = { onPinProvider(widget.providerClass) },
+                    )
+                }
+            }
+
+            if (showDayKit && showDaily) {
+                item(key = "section-divider") {
+                    WidgetSectionDivider()
+                }
+            }
+
+            if (showDaily) {
+                item(key = "section-daily-banner") {
+                    WidgetSectionBanner(
+                        title = "Daily Widgets",
+                        subtitle = "Live weather, clocks, solar arc, steps & more",
+                        icon = Icons.Rounded.AutoAwesome,
+                        accent = MaterialTheme.extendedColors.accents.blue,
+                        totalCount = dailyState.allWidgets.size,
+                        pinnedCount = dailyState.totalPinnedTypes,
+                        footer = {
+                            DailyWidgetStyleToggle(
+                                filter = dailyFilter,
+                                totalCount = dailyState.allWidgets.size,
+                                glassCount = dailyState.glassCount,
+                                solidCount = dailyState.solidCount,
+                                onSelect = onSelectDailyFilter,
+                            )
+                        },
+                    )
+                }
+
+                items(dailyState.filteredWidgets, key = { "daily-${it.id}" }) { type ->
+                    DailyWidgetShowcaseCard(
+                        type = type,
+                        state = dailyState,
+                        onPinProvider = onPinProvider,
+                    )
+                }
+            }
+
+            item(key = "how-to-add-widgets") {
+                HowToAddWidgetCard()
+            }
+        }
+    }
+
+    DailyWeatherStudioSheetIfOpen(
+        state = dailyState,
+        onPinProvider = onPinProvider,
+        onShowMessage = onShowMessage,
+    )
+}
+
+@Composable
+private fun WidgetSectionBanner(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    accent: Color,
+    totalCount: Int,
+    pinnedCount: Int,
+    footer: (@Composable () -> Unit)? = null,
+) {
+    val ext = MaterialTheme.extendedColors
+    val tintAlpha = if (ext.isDark) 0.12f else 0.06f
+
+    AppCard(contentPadding = PaddingValues(0.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(accent.copy(alpha = tintAlpha))
+                .padding(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AccentIconTile(
+                    icon = icon,
+                    accent = accent,
+                    size = 40.dp,
+                    iconSize = 21.dp,
+                )
+                Spacer(Modifier.width(Spacing.md))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.textMuted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(Spacing.sm))
+                if (pinnedCount > 0) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(ext.successContainer)
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(ext.success),
+                        )
+                        Text(
+                            text = "$pinnedCount/$totalCount",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ext.success,
+                            maxLines = 1,
+                        )
+                    }
+                } else {
+                    BadgePill(
+                        text = "$totalCount widgets",
+                        containerColor = ext.inputField,
+                        contentColor = ext.textMuted,
+                    )
+                }
+            }
+            if (footer != null) {
+                Spacer(Modifier.height(Spacing.md))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(ext.divider),
+                )
+                Spacer(Modifier.height(Spacing.md))
+                footer()
+            }
+        }
+    }
+}
+
+@Composable
+private fun WidgetSectionDivider() {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = Spacing.sm, bottom = Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.md),
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(0.5.dp)
+                .background(MaterialTheme.extendedColors.divider),
+        )
+        Box(
+            modifier = Modifier
+                .size(5.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.extendedColors.textTertiary.copy(alpha = 0.5f)),
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(0.5.dp)
+                .background(MaterialTheme.extendedColors.divider),
+        )
     }
 }
 

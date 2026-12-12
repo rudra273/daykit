@@ -13,6 +13,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,10 +34,14 @@ import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -54,19 +60,26 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,6 +105,7 @@ import com.daykit.core.designsystem.components.RecentlyDeletedSheet
 import com.daykit.core.designsystem.components.SearchAppTopBar
 import com.daykit.core.designsystem.components.TrashItem
 import com.daykit.core.designsystem.components.rememberErrorReporter
+import com.daykit.core.designsystem.components.rememberKeyboardBringIntoViewSpec
 import com.daykit.core.designsystem.components.showUndo
 import com.daykit.core.designsystem.extendedColors
 import com.daykit.feature.notes.data.SecureNote
@@ -100,6 +114,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -475,8 +490,12 @@ private fun NoteEditorPage(
     val context = androidx.compose.ui.platform.LocalContext.current
     val errors = rememberErrorReporter()
     val editingNote = (state as? NoteEditorState.Edit)?.note
-    var title by remember(editingNote?.noteId) { mutableStateOf(editingNote?.title.orEmpty()) }
-    var content by remember(editingNote?.noteId) { mutableStateOf(editingNote?.content.orEmpty()) }
+    val titleState = remember(editingNote?.noteId) {
+        TextFieldState(initialText = editingNote?.title.orEmpty())
+    }
+    val contentState = remember(editingNote?.noteId) {
+        TextFieldState(initialText = editingNote?.content.orEmpty())
+    }
     var selectedLabels by remember(editingNote?.noteId) {
         mutableStateOf(editingNote?.labelList()?.toSet().orEmpty())
     }
@@ -491,16 +510,18 @@ private fun NoteEditorPage(
     val lifecycleOwner = LocalLifecycleOwner.current
     val saveMutex = remember(editingNote?.noteId) { Mutex() }
     var lastSaved by remember(editingNote?.noteId) {
-        mutableStateOf(Triple(title, content, selectedLabels))
+        mutableStateOf(Triple(titleState.text.toString(), contentState.text.toString(), selectedLabels))
     }
 
     suspend fun saveChanges() = withContext(NonCancellable) { saveMutex.withLock {
-        val snapshot = Triple(title, content, selectedLabels)
+        val currentTitle = titleState.text.toString()
+        val currentContent = contentState.text.toString()
+        val snapshot = Triple(currentTitle, currentContent, selectedLabels)
         if (snapshot == lastSaved) return@withLock
-        val cleanTitle = title.ifBlank { "Untitled" }
-        val cleanContent = content.ifBlank { " " }
+        val cleanTitle = currentTitle.ifBlank { "Untitled" }
+        val cleanContent = currentContent.ifBlank { " " }
         val labels = selectedLabels.sorted().joinToString(", ")
-        if (persistedNoteId == null && title.isBlank() && content.isBlank() && selectedLabels.isEmpty()) return@withLock
+        if (persistedNoteId == null && currentTitle.isBlank() && currentContent.isBlank() && selectedLabels.isEmpty()) return@withLock
         val id = persistedNoteId
         if (id == null) persistedNoteId = repository.addNote(cleanTitle, cleanContent, labels)
         else repository.updateNote(id, cleanTitle, cleanContent, labels)
@@ -508,10 +529,14 @@ private fun NoteEditorPage(
     } }
 
     // Save during editing as Android may stop the activity without a back press.
-    LaunchedEffect(title, content, selectedLabels) {
-        delay(250)
-        try { saveChanges() } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { errors.show("Couldn't autosave this note.") }
+    LaunchedEffect(titleState, contentState) {
+        snapshotFlow {
+            Triple(titleState.text.toString(), contentState.text.toString(), selectedLabels)
+        }.collectLatest {
+            delay(250)
+            try { saveChanges() } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { errors.show("Couldn't autosave this note.") }
+        }
     }
     val latestSave by rememberUpdatedState<suspend () -> Unit>({ saveChanges() })
     DisposableEffect(lifecycleOwner) {
@@ -540,21 +565,22 @@ private fun NoteEditorPage(
         }
     }
 
-    val cleanTitleFor = { title.ifBlank { "Untitled" } }
-    val cleanContentFor = { content.ifBlank { " " } }
-    val labelsString = { selectedLabels.sorted().joinToString(", ") }
-
     // Ensures the note is saved under saveMutex so image attach never races autosave.
     suspend fun ensureNoteId(): String = withContext(NonCancellable) {
         saveMutex.withLock {
-            val snapshot = Triple(title, content, selectedLabels)
+            val currentTitle = titleState.text.toString()
+            val currentContent = contentState.text.toString()
+            val snapshot = Triple(currentTitle, currentContent, selectedLabels)
+            val cleanTitle = currentTitle.ifBlank { "Untitled" }
+            val cleanContent = currentContent.ifBlank { " " }
+            val labels = selectedLabels.sorted().joinToString(", ")
             val existing = persistedNoteId
             if (existing != null) {
-                repository.updateNote(existing, cleanTitleFor(), cleanContentFor(), labelsString())
+                repository.updateNote(existing, cleanTitle, cleanContent, labels)
                 lastSaved = snapshot
                 return@withLock existing
             }
-            val newId = repository.addNote(cleanTitleFor(), cleanContentFor(), labelsString())
+            val newId = repository.addNote(cleanTitle, cleanContent, labels)
             persistedNoteId = newId
             lastSaved = snapshot
             newId
@@ -590,6 +616,10 @@ private fun NoteEditorPage(
     }
 
     BackHandler { finish() }
+
+    val scrollState = rememberScrollState()
+    val bringIntoViewSpec = rememberKeyboardBringIntoViewSpec(bottomMargin = Spacing.xl)
+    var viewportHeightPx by remember { mutableIntStateOf(0) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -642,26 +672,25 @@ private fun NoteEditorPage(
             )
         },
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
+        CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoViewSpec) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = Spacing.xl)
-                    .imePadding(),
+                    .padding(padding)
+                    .consumeWindowInsets(padding)
+                    .imePadding()
+                    .onSizeChanged { viewportHeightPx = it.height }
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = Spacing.xl),
             ) {
                 NotePlainField(
-                    value = title,
-                    onValueChange = { title = it },
+                    state = titleState,
                     placeholder = "Title",
                     textStyle = MaterialTheme.typography.titleLarge.copy(
                         color = MaterialTheme.colorScheme.onSurface,
                     ),
                     singleLine = true,
+                    viewportHeightPx = viewportHeightPx,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = Spacing.lg),
@@ -688,17 +717,18 @@ private fun NoteEditorPage(
                 }
                 Spacer(Modifier.height(Spacing.md))
                 NotePlainField(
-                    value = content,
-                    onValueChange = { content = it },
+                    state = contentState,
                     placeholder = "Write something…",
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         color = MaterialTheme.colorScheme.onSurface,
                     ),
                     singleLine = false,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = Spacing.xxl),
+                    viewportHeightPx = viewportHeightPx,
+                    modifier = Modifier.fillMaxWidth(),
                 )
+                // Always larger than cursorBottomMarginPx so the last line can scroll
+                // cleanly above the keyboard with comfortable breathing room.
+                Spacer(Modifier.height(Spacing.xxl))
             }
         }
     }
@@ -883,28 +913,57 @@ private fun LabelSheet(
 
 @Composable
 private fun NotePlainField(
-    value: String,
-    onValueChange: (String) -> Unit,
+    state: TextFieldState,
     placeholder: String,
     textStyle: androidx.compose.ui.text.TextStyle,
+    viewportHeightPx: Int,
     modifier: Modifier = Modifier,
     singleLine: Boolean = false,
 ) {
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    var getTextLayoutResult by remember(state) { mutableStateOf<(() -> TextLayoutResult?)?>(null) }
+    var isFocused by remember { mutableStateOf(false) }
+    var previousViewportHeightPx by remember { mutableIntStateOf(0) }
+    var wasFocused by remember { mutableStateOf(false) }
+    val isEmpty by remember(state) { derivedStateOf { state.text.isEmpty() } }
+
+    // BasicTextField(TextFieldState) brings the cursor into view automatically on edits and
+    // cursor moves, but when the viewport shrinks (keyboard opening/expanding) or focus jumps
+    // back into the field, explicitly bring the current cursor rect into view too.
+    LaunchedEffect(isFocused, viewportHeightPx) {
+        val viewportShrunk = previousViewportHeightPx > 0 && viewportHeightPx in 1 until previousViewportHeightPx
+        val newlyFocused = isFocused && !wasFocused
+        previousViewportHeightPx = viewportHeightPx
+        wasFocused = isFocused
+        if (isFocused && (viewportShrunk || newlyFocused)) {
+            val layout = getTextLayoutResult?.invoke() ?: return@LaunchedEffect
+            val offset = state.selection.end.coerceIn(0, layout.layoutInput.text.length)
+            bringIntoViewRequester.bringIntoView(layout.getCursorRect(offset))
+        }
+    }
+
     Box(modifier = modifier) {
-        if (value.isEmpty()) {
+        if (isEmpty) {
             Text(placeholder, style = textStyle, color = MaterialTheme.extendedColors.textMuted)
         }
         BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
+            state = state,
             textStyle = textStyle,
-            singleLine = singleLine,
+            lineLimits = if (singleLine) {
+                TextFieldLineLimits.SingleLine
+            } else {
+                TextFieldLineLimits.MultiLine()
+            },
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.Sentences,
                 imeAction = if (singleLine) ImeAction.Next else ImeAction.Default,
             ),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            modifier = Modifier.fillMaxWidth(),
+            onTextLayout = { getResult -> getTextLayoutResult = getResult },
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewRequester(bringIntoViewRequester)
+                .onFocusChanged { isFocused = it.isFocused },
         )
     }
 }

@@ -203,19 +203,21 @@ class CanvasUtilsTest {
     }
 
     @Test
-    fun allSixStudioShaderWallpapersHaveValidSpecsPalettesAndAgslContract() {
+    fun allStudioShaderWallpapersHaveValidSpecsPalettesAndAgslContract() {
         val shaderPresets = listOf(
+            WallpaperPreset.LIVE_FLUTED_PRISM,
+            WallpaperPreset.LIVE_CHLADNI_RESONANCE,
+            WallpaperPreset.LIVE_RAIN_GLASS,
             WallpaperPreset.LIVE_NEBULA_FORGE,
             WallpaperPreset.LIVE_FERROFLUID,
             WallpaperPreset.LIVE_PULSAR,
             WallpaperPreset.LIVE_ABYSSAL_GLOW,
-            WallpaperPreset.LIVE_SILK_INK,
             WallpaperPreset.LIVE_TOPO_PULSE,
         )
 
         val uniqueIds = WallpaperPreset.entries.map { it.id }.toSet()
         assertEquals(WallpaperPreset.entries.size, uniqueIds.size)
-        assertEquals(6, ShaderWallpaperRegistry.allSpecs.size)
+        assertEquals(8, ShaderWallpaperRegistry.allSpecs.size)
 
         val requiredUniforms = listOf(
             "uniform float2 uResolution;",
@@ -289,6 +291,11 @@ class CanvasUtilsTest {
             for (u in requiredUniforms) {
                 assertTrue("${preset.id} missing uniform: $u", src.contains(u))
             }
+            if (spec.usesWeatherUniforms) {
+                assertTrue("${preset.id} missing uniform: uniform float uWeatherIntensity;", src.contains("uniform float uWeatherIntensity;"))
+                assertTrue("${preset.id} missing uniform: uniform float uWeatherWind;", src.contains("uniform float uWeatherWind;"))
+                assertTrue("${preset.id} missing uniform: uniform float uIsNight;", src.contains("uniform float uIsNight;"))
+            }
             for (bad in forbiddenTokens) {
                 assertFalse("${preset.id} contains forbidden GLSL token: $bad", src.contains(bad))
             }
@@ -319,13 +326,21 @@ class CanvasUtilsTest {
         val darkFerro = lightFerro.copy(paletteId = "obsidian_chrome")
         assertTrue(WallpaperPreset.LIVE_FERROFLUID.effectiveIsDark(darkFerro))
 
-        val lightSilk = ShaderWallpaperRegistry.specFor(WallpaperPreset.LIVE_SILK_INK)!!
-            .defaultConfig().copy(paletteId = "sakura_light")
-        assertFalse(WallpaperPreset.LIVE_SILK_INK.effectiveIsDark(lightSilk))
-
         val lightTopo = ShaderWallpaperRegistry.specFor(WallpaperPreset.LIVE_TOPO_PULSE)!!
             .defaultConfig().copy(paletteId = "paper_ink")
         assertFalse(WallpaperPreset.LIVE_TOPO_PULSE.effectiveIsDark(lightTopo))
+
+        val lightFluted = ShaderWallpaperRegistry.specFor(WallpaperPreset.LIVE_FLUTED_PRISM)!!
+            .defaultConfig().copy(paletteId = "frost_studio")
+        assertFalse(WallpaperPreset.LIVE_FLUTED_PRISM.effectiveIsDark(lightFluted))
+
+        val lightChladni = ShaderWallpaperRegistry.specFor(WallpaperPreset.LIVE_CHLADNI_RESONANCE)!!
+            .defaultConfig().copy(paletteId = "ivory_ink")
+        assertFalse(WallpaperPreset.LIVE_CHLADNI_RESONANCE.effectiveIsDark(lightChladni))
+
+        val lightRain = ShaderWallpaperRegistry.specFor(WallpaperPreset.LIVE_RAIN_GLASS)!!
+            .defaultConfig().copy(paletteId = "morning_drizzle")
+        assertFalse(WallpaperPreset.LIVE_RAIN_GLASS.effectiveIsDark(lightRain))
     }
 
     private fun utcDateMillis(year: Int, monthCal: Int, day: Int, hour: Int, minute: Int): Long {

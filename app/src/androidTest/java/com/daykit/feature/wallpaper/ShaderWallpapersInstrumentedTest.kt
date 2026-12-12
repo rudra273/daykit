@@ -40,6 +40,11 @@ class ShaderWallpapersInstrumentedTest {
                 shader.setFloatUniform("uColorC", pal.colorC[0], pal.colorC[1], pal.colorC[2])
                 shader.setFloatUniform("uBgColor", pal.bgColor[0], pal.bgColor[1], pal.bgColor[2])
                 shader.setFloatUniform("uIsLight", if (pal.isLight) 1f else 0f)
+                if (spec.usesWeatherUniforms) {
+                    shader.setFloatUniform("uWeatherIntensity", 0.62f)
+                    shader.setFloatUniform("uWeatherWind", 0.25f)
+                    shader.setFloatUniform("uIsNight", 1f)
+                }
             } catch (t: Throwable) {
                 throw AssertionError("AGSL uniform binding failed for ${preset.id}: ${t.message}", t)
             }

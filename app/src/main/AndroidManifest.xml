@@ -63,7 +63,8 @@
             android:exported="false"
             android:launchMode="singleTop"
             android:taskAffinity=""
-            android:theme="@style/Theme.DayKit.Lock" />
+            android:theme="@style/Theme.DayKit.Lock"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".feature.focus.ui.FocusModeActivity"
@@ -91,12 +92,14 @@
             android:launchMode="singleTop"
             android:noHistory="true"
             android:taskAffinity=""
-            android:theme="@style/Theme.DayKit.WidgetDialog" />
+            android:theme="@style/Theme.DayKit.WidgetDialog"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTask">
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 

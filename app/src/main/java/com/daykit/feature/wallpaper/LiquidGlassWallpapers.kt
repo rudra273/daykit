@@ -17,7 +17,7 @@ import kotlin.math.sin
 /**
  * Built-in procedural DayKit wallpapers crafted specifically for Liquid Glass
  * widgets and cards: 2 featured astrophysics flagships (Orbital Horizon + Singularity),
- * 6 studio GPU AGSL Live shaders, 2 procedural Live gradients, and 2 Static backdrops.
+ * 8 studio GPU AGSL Live shaders, 2 procedural Live gradients, and 2 Static backdrops.
  *
  * Rendered 100% in code with resolution-independent coordinates and dithered
  * gradients — zero bundled image assets.
@@ -46,6 +46,27 @@ enum class WallpaperPreset(
         isDark = true,
         isFeatured = true,
     ),
+    LIVE_FLUTED_PRISM(
+        id = "live_fluted_prism",
+        title = "Fluted Prism",
+        subtitle = "Live · Dark / Light",
+        isLive = true,
+        isDark = true,
+    ),
+    LIVE_CHLADNI_RESONANCE(
+        id = "live_chladni_resonance",
+        title = "Chladni Plate",
+        subtitle = "Live · Dark / Light",
+        isLive = true,
+        isDark = true,
+    ),
+    LIVE_RAIN_GLASS(
+        id = "live_rain_glass",
+        title = "Rain Glass",
+        subtitle = "Live · Weather Sync",
+        isLive = true,
+        isDark = true,
+    ),
     LIVE_NEBULA_FORGE(
         id = "live_nebula_forge",
         title = "Nebula Forge",
@@ -71,13 +92,6 @@ enum class WallpaperPreset(
         id = "live_abyssal_glow",
         title = "Abyssal Glow",
         subtitle = "Live · Dark",
-        isLive = true,
-        isDark = true,
-    ),
-    LIVE_SILK_INK(
-        id = "live_silk_ink",
-        title = "Silk Ink",
-        subtitle = "Live · Dark / Light",
         isLive = true,
         isDark = true,
     ),
@@ -174,6 +188,9 @@ object LiquidGlassWallpaperRenderer {
         weatherLon: Double? = null,
         weatherCity: String? = null,
         context: Context? = null,
+        weatherIntensity: Float = 0.58f,
+        weatherWind: Float = 0.25f,
+        isNight: Boolean = false,
     ) {
         if (width <= 0f || height <= 0f) return
         when (preset) {
@@ -191,11 +208,13 @@ object LiquidGlassWallpaperRenderer {
                 context = context,
             )
             WallpaperPreset.LIVE_BLACK_HOLE -> BlackHoleRenderer.draw(canvas, width, height, timeSeconds, blackHoleConfig)
+            WallpaperPreset.LIVE_FLUTED_PRISM,
+            WallpaperPreset.LIVE_CHLADNI_RESONANCE,
+            WallpaperPreset.LIVE_RAIN_GLASS,
             WallpaperPreset.LIVE_NEBULA_FORGE,
             WallpaperPreset.LIVE_FERROFLUID,
             WallpaperPreset.LIVE_PULSAR,
             WallpaperPreset.LIVE_ABYSSAL_GLOW,
-            WallpaperPreset.LIVE_SILK_INK,
             WallpaperPreset.LIVE_TOPO_PULSE,
             -> ShaderWallpaperRenderer.draw(
                 canvas = canvas,
@@ -206,6 +225,9 @@ object LiquidGlassWallpaperRenderer {
                 config = shaderConfig,
                 pageOffset = pageOffset,
                 solarProgress = solarProgress,
+                weatherIntensity = weatherIntensity,
+                weatherWind = weatherWind,
+                isNight = isNight,
             )
             WallpaperPreset.LIVE_LIGHT -> drawSunlitCaustics(canvas, width, height, timeSeconds)
             WallpaperPreset.LIVE_DARK -> drawObsidianAurora(canvas, width, height, timeSeconds)
@@ -233,6 +255,9 @@ object LiquidGlassWallpaperRenderer {
         weatherLon: Double? = null,
         weatherCity: String? = null,
         context: Context? = null,
+        weatherIntensity: Float = 0.58f,
+        weatherWind: Float = 0.25f,
+        isNight: Boolean = false,
     ): Bitmap {
         val safeW = width.coerceAtLeast(1)
         val safeH = height.coerceAtLeast(1)
@@ -254,6 +279,9 @@ object LiquidGlassWallpaperRenderer {
             weatherLon = weatherLon,
             weatherCity = weatherCity,
             context = context,
+            weatherIntensity = weatherIntensity,
+            weatherWind = weatherWind,
+            isNight = isNight,
         )
         return bmp
     }

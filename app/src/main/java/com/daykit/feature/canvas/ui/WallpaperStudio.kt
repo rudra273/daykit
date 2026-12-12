@@ -510,6 +510,9 @@ fun WallpaperStudioSection(
                             weatherLon = if (snapshot.isLiveSynced) snapshot.longitude else null,
                             weatherCity = if (snapshot.isLiveSynced) snapshot.city else null,
                             context = context,
+                            weatherIntensity = snapshot.intensity,
+                            weatherWind = snapshot.windStrength,
+                            isNight = snapshot.isNight(minuteNowMillis),
                         )
                     }
                 }

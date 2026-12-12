@@ -1,4 +1,7 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(
+    androidx.compose.foundation.ExperimentalFoundationApi::class,
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+)
 
 package com.daykit.feature.editor.ui
 
@@ -14,8 +17,9 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -25,17 +29,23 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -54,7 +64,11 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,8 +76,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -76,6 +93,7 @@ import com.daykit.core.designsystem.components.AppBackButton
 import com.daykit.core.designsystem.components.AppListRow
 import com.daykit.core.designsystem.components.AppBottomSheet
 import com.daykit.core.designsystem.components.AppTopBar
+import com.daykit.core.designsystem.components.rememberKeyboardBringIntoViewSpec
 import com.daykit.core.designsystem.extendedColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -101,8 +119,12 @@ fun EditorScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var fileName by remember { mutableStateOf("untitled.txt") }
     var fileUri by remember { mutableStateOf<Uri?>(null) }
-    var content by remember { mutableStateOf("") }
-    var isDirty by remember { mutableStateOf(false) }
+    val contentState = remember { TextFieldState() }
+    var savedContent by remember { mutableStateOf("") }
+    var renamedDirty by remember { mutableStateOf(false) }
+    val isDirty by remember {
+        derivedStateOf { renamedDirty || contentState.text.toString() != savedContent }
+    }
     var pendingSaveTargetName by rememberSaveable { mutableStateOf(SaveTarget.TextFile.name) }
     var pendingImageUriStrings by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     fun setPendingSaveTarget(target: SaveTarget) { pendingSaveTargetName = target.name }
@@ -112,11 +134,12 @@ fun EditorScreen(
     }
 
     fun writeTextTo(uri: Uri) {
+        val textSnapshot = contentState.text.toString()
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     context.openTruncatingOutputStream(uri)?.use { output ->
-                        output.write(content.toByteArray(Charsets.UTF_8))
+                        output.write(textSnapshot.toByteArray(Charsets.UTF_8))
                     } ?: error("Cannot open file")
                     context.displayName(uri)
                 }
@@ -124,7 +147,8 @@ fun EditorScreen(
             result.onSuccess { resolvedName ->
                 fileName = resolvedName ?: fileName
                 fileUri = uri
-                isDirty = false
+                savedContent = textSnapshot
+                renamedDirty = false
                 showMessage("Saved")
             }.onFailure {
                 showMessage("Save failed")
@@ -133,11 +157,12 @@ fun EditorScreen(
     }
 
     fun writePdfTo(uri: Uri) {
+        val textSnapshot = contentState.text.toString()
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     context.openTruncatingOutputStream(uri)?.use { output ->
-                        val pdf = createPdfBytes(content)
+                        val pdf = createPdfBytes(textSnapshot)
                         try {
                             pdf.writeTo(output)
                         } finally {
@@ -205,8 +230,12 @@ fun EditorScreen(
             result.onSuccess { (name, text) ->
                 fileName = name
                 fileUri = uri
-                content = text
-                isDirty = false
+                contentState.edit {
+                    replace(0, length, text)
+                    placeCursorBeforeCharAt(0)
+                }
+                savedContent = text
+                renamedDirty = false
                 showMessage("Opened")
             }.onFailure {
                 showMessage("Open failed (max 5 MB)")
@@ -227,15 +256,21 @@ fun EditorScreen(
     var menuOpen by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
 
-    val wordCount = remember(content) {
-        if (content.isBlank()) 0 else content.trim().split(Regex("\\s+")).size
+    val wordCount by remember {
+        derivedStateOf {
+            val text = contentState.text.toString()
+            if (text.isBlank()) 0 else text.trim().split(Regex("\\s+")).size
+        }
     }
+    val charCount by remember { derivedStateOf { contentState.text.length } }
+    val isEmpty by remember { derivedStateOf { contentState.text.isEmpty() } }
 
     fun newDocument() {
         fileName = "untitled.txt"
         fileUri = null
-        content = ""
-        isDirty = false
+        contentState.clearText()
+        savedContent = ""
+        renamedDirty = false
     }
 
     fun saveCurrent() {
@@ -249,9 +284,10 @@ fun EditorScreen(
     }
 
     fun share() {
+        val textSnapshot = contentState.text.toString()
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { context.shareableTextUri(fileName.cleanFileName("untitled.txt"), content) }
+                runCatching { context.shareableTextUri(fileName.cleanFileName("untitled.txt"), textSnapshot) }
             }
             result.onSuccess {
                 onExpectActivityResult()
@@ -261,12 +297,37 @@ fun EditorScreen(
         }
     }
 
+    val scrollState = rememberScrollState()
+    val bringIntoViewSpec = rememberKeyboardBringIntoViewSpec(bottomMargin = Spacing.xl)
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    var getTextLayoutResult by remember { mutableStateOf<(() -> TextLayoutResult?)?>(null) }
+    var editorFocused by remember { mutableStateOf(false) }
+    var viewportHeightPx by remember { mutableIntStateOf(0) }
+    var previousViewportHeightPx by remember { mutableIntStateOf(0) }
+    var wasFocused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(editorFocused, viewportHeightPx) {
+        val viewportShrunk = previousViewportHeightPx > 0 && viewportHeightPx in 1 until previousViewportHeightPx
+        val newlyFocused = editorFocused && !wasFocused
+        previousViewportHeightPx = viewportHeightPx
+        wasFocused = editorFocused
+        if (editorFocused && (viewportShrunk || newlyFocused)) {
+            val layout = getTextLayoutResult?.invoke() ?: return@LaunchedEffect
+            val offset = contentState.selection.end.coerceIn(0, layout.layoutInput.text.length)
+            bringIntoViewRequester.bringIntoView(layout.getCursorRect(offset))
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
-        Column(Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+        ) {
             AppTopBar(
                 title = fileName,
                 onBack = onBack,
@@ -315,56 +376,60 @@ fun EditorScreen(
             )
 
             // Borderless full-bleed body
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(
-                        start = Spacing.lg,
-                        end = Spacing.lg,
-                        top = 10.dp,
-                        bottom = Spacing.md,
-                    )
-                    .imePadding()
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                if (content.isEmpty()) {
-                    Text(
-                        text = "Start writing…",
-                        color = MaterialTheme.extendedColors.textMuted,
-                        style = TextStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = MaterialTheme.typography.bodyLarge.fontSize,
+            CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoViewSpec) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .onSizeChanged { viewportHeightPx = it.height }
+                        .verticalScroll(scrollState)
+                        .padding(
+                            start = Spacing.lg,
+                            end = Spacing.lg,
+                            top = 10.dp,
                         ),
-                    )
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        if (isEmpty) {
+                            Text(
+                                text = "Start writing…",
+                                color = MaterialTheme.extendedColors.textMuted,
+                                style = TextStyle(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = MaterialTheme.typography.bodyLarge.fontSize,
+                                ),
+                            )
+                        }
+                        BasicTextField(
+                            state = contentState,
+                            lineLimits = TextFieldLineLimits.MultiLine(),
+                            textStyle = TextStyle(
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = MaterialTheme.typography.bodyLarge.fontSize,
+                            ),
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            onTextLayout = { getResult -> getTextLayoutResult = getResult },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .bringIntoViewRequester(bringIntoViewRequester)
+                                .onFocusChanged { editorFocused = it.isFocused },
+                        )
+                    }
+                    Spacer(Modifier.height(Spacing.xxl))
                 }
-                BasicTextField(
-                    value = content,
-                    onValueChange = {
-                        content = it
-                        isDirty = true
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    textStyle = TextStyle(
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = MaterialTheme.typography.bodyLarge.fontSize,
-                    ),
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                )
             }
 
             // Word/char footer
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.navigationBars)
                     .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "$wordCount words · ${content.length} chars",
+                    text = "$wordCount words · $charCount chars",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.extendedColors.textMuted,
                 )
@@ -375,6 +440,7 @@ fun EditorScreen(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                 .padding(bottom = Spacing.xl),
         )
     }
@@ -462,7 +528,7 @@ fun EditorScreen(
                     enabled = draft.isNotBlank(),
                     onClick = {
                         fileName = draft
-                        isDirty = true
+                        renamedDirty = true
                         renameOpen = false
                     },
                 )
