@@ -38,6 +38,7 @@ import com.daykit.core.designsystem.background.LocalPageBackground
 import com.daykit.core.designsystem.background.pageBackground
 import com.daykit.feature.applock.ui.AppLockScreen
 import com.daykit.feature.canvas.ui.CanvasScreen
+import com.daykit.feature.canvas.ui.WallpaperStudioScreen
 import com.daykit.feature.dayflow.ui.DayflowScreen
 import com.daykit.feature.devicemanager.ui.DeviceManagerScreen
 import com.daykit.feature.dns.ui.DnsManagerScreen
@@ -178,7 +179,10 @@ fun DayKitNavHost(
                         onExpectActivityResult = { container.sensitiveKeyManager.expectingActivityResult = true },
                     )
                     CustomNavTab.DnsManager -> DnsManagerScreen(onBack = null)
-                    CustomNavTab.Canvas -> CanvasScreen(onBack = null)
+                    CustomNavTab.Canvas -> CanvasScreen(
+                        onBack = null,
+                        onOpenWallpaperStudio = { navController.navigate(Routes.TOOL_WALLPAPER_STUDIO) },
+                    )
                 }
             }
         }
@@ -246,7 +250,15 @@ fun DayKitNavHost(
                 onExpectActivityResult = { container.sensitiveKeyManager.expectingActivityResult = true },
             )
         }
-        opaqueComposable(Routes.TOOL_CANVAS) { CanvasScreen(onBack = back) }
+        opaqueComposable(Routes.TOOL_CANVAS) {
+            CanvasScreen(
+                onBack = back,
+                onOpenWallpaperStudio = { navController.navigate(Routes.TOOL_WALLPAPER_STUDIO) },
+            )
+        }
+        opaqueComposable(Routes.TOOL_WALLPAPER_STUDIO) {
+            WallpaperStudioScreen(onBack = back)
+        }
         opaqueComposable(Routes.TOOL_NOTIFICATIONS) {
             NotificationsScreen(
                 container = container,

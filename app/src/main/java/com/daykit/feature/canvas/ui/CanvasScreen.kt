@@ -111,6 +111,7 @@ private data class CanvasWidgetItem(
 @Composable
 fun CanvasScreen(
     onBack: (() -> Unit)?,
+    onOpenWallpaperStudio: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -256,8 +257,9 @@ fun CanvasScreen(
 
             when (selectedSection) {
                 CanvasSection.Wallpapers -> {
-                    WallpaperStudioSection(
+                    WallpaperGallerySection(
                         refreshTrigger = refreshTrigger,
+                        onOpenStudio = onOpenWallpaperStudio,
                         onShowMessage = ::showSnack,
                         modifier = Modifier.fillMaxSize(),
                     )
