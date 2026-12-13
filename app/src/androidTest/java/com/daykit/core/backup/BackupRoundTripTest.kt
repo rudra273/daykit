@@ -2,6 +2,8 @@ package com.daykit.core.backup
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.withTransaction
+import java.io.File
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.daykit.core.data.DayKitDatabase
@@ -39,9 +41,8 @@ import java.security.SecureRandom
  * dropped from one side of a contributor, or a section silently skipped.
  *
  * Both databases are in-memory and use their own random session key, so running
- * this on a phone never touches the real DayKit data. Contributors that write to
- * shared prefs or the vault directory (App Lock, Focus, Event Light, App
- * Preferences, Vault) are deliberately left out for the same reason.
+ * this on a phone never touches the real DayKit data. Preferences, the recovery
+ * journal and vault files use a separate context for each installation.
  */
 @RunWith(AndroidJUnit4::class)
 class BackupRoundTripTest {
@@ -60,6 +61,8 @@ class BackupRoundTripTest {
     fun tearDown() {
         source.db.close()
         target.db.close()
+        source.root.deleteRecursively()
+        target.root.deleteRecursively()
     }
 
     @Test
@@ -73,9 +76,12 @@ class BackupRoundTripTest {
         val backup = source.service.exportEncrypted(PASSWORD.toCharArray(), source.toolKeys)
         assertFalse("backup leaked plaintext", backup.contains("correct horse"))
 
-        val report = target.service.importEncrypted(backup, PASSWORD.toCharArray())
-        assertEquals(emptyList<DayKitBackupService.SkippedSection>(), report.skipped)
-        assertEquals(source.toolKeys, report.restored.toSet())
+        val preview = target.restore.verify(backup, PASSWORD.toCharArray())
+        assertEquals(source.toolKeys, preview.counts.map { it.tool }.toSet())
+        assertTrue(preview.counts.all { it.total == it.added })
+        assertTrue(target.db.keyStoreEntryDao().getAll().isEmpty())
+        assertTrue(target.restore.restore(preview, false))
+        assertTrue(runCatching { target.restore.restore(preview, false) }.isFailure)
 
         val after = target.exportSections()
         before.forEach { (key, section) ->
@@ -84,12 +90,21 @@ class BackupRoundTripTest {
     }
 
     @Test
+    fun unreadableEntryStopsExport() = runBlocking {
+        source.seed()
+        val dao = source.db.keyStoreEntryDao()
+        val row = dao.getAll().first()
+        dao.upsert(row.copy(valueCiphertext = byteArrayOf(1)))
+        assertTrue(runCatching { source.service.exportEncrypted(PASSWORD.toCharArray(), source.toolKeys) }.isFailure)
+    }
+
+    @Test
     fun restoringTwiceDoesNotDuplicateRecords() = runBlocking {
         source.seed()
         val backup = source.service.exportEncrypted(PASSWORD.toCharArray(), source.toolKeys)
-        target.service.importEncrypted(backup, PASSWORD.toCharArray())
+        target.applyBackup(backup, PASSWORD.toCharArray())
         val once = target.exportSections()
-        target.service.importEncrypted(backup, PASSWORD.toCharArray())
+        target.applyBackup(backup, PASSWORD.toCharArray())
         val twice = target.exportSections()
         once.forEach { (key, section) -> assertEquals("$key duplicated on re-import", canonical(section), canonical(twice[key])) }
     }
@@ -103,8 +118,7 @@ class BackupRoundTripTest {
         }
         val notesOnly = setOf(BackupToolKeys.NOTES)
         val backup = source.service.exportEncrypted(PASSWORD.toCharArray(), notesOnly)
-        val report = target.service.importEncrypted(backup, PASSWORD.toCharArray())
-        assertTrue(report.isCompleteRestore)
+        target.applyBackup(backup, PASSWORD.toCharArray())
         assertEquals(4, target.notes.countLiveImages())
 
         val extraNote = source.notes.addNote("One more note", "", "")
@@ -119,7 +133,7 @@ class BackupRoundTripTest {
     }
 
     @Test
-    fun aNewerSectionSchemaIsReportedAndTheRestStillRestores() = runBlocking {
+    fun aNewerSectionPreventsPartialRestore() = runBlocking {
         source.seed()
         val newerContributors = source.contributors.map { contributor ->
             if (contributor.toolKey != BackupToolKeys.NOTES) contributor
@@ -129,28 +143,27 @@ class BackupRoundTripTest {
         }
         val backup = DayKitBackupService(crypto, newerContributors)
             .exportEncrypted(PASSWORD.toCharArray(), source.toolKeys)
-        val report = target.service.importEncrypted(backup, PASSWORD.toCharArray())
-
-        assertFalse(report.isCompleteRestore)
-        assertEquals(listOf(BackupToolKeys.NOTES), report.skipped.map { it.toolKey })
-        assertEquals(source.toolKeys - BackupToolKeys.NOTES, report.restored.toSet())
+        assertTrue(runCatching { target.applyBackup(backup, PASSWORD.toCharArray()) }.exceptionOrNull() is RestoreIncompatible)
+        assertTrue(target.db.keyStoreEntryDao().getAll().isEmpty())
     }
 
     @Test
-    fun unknownSectionsAreReportedAsSkipped() = runBlocking {
+    fun unknownSectionsPreventRestore() = runBlocking {
         source.seed()
         val backup = source.service.exportEncrypted(PASSWORD.toCharArray(), source.toolKeys)
-        val older = DayKitBackupService(crypto, target.contributors.filter { it.toolKey != BackupToolKeys.HABITS })
-        val report = older.importEncrypted(backup, PASSWORD.toCharArray())
-        assertEquals(listOf(BackupToolKeys.HABITS), report.skipped.map { it.toolKey })
+        val payload = crypto.decrypt(JSONObject(backup), PASSWORD.toCharArray())
+        payload.getJSONObject("tools").put("future", JSONObject())
+        val future = crypto.encrypt(payload, PASSWORD.toCharArray()).toString()
+        assertTrue(runCatching { target.applyBackup(future, PASSWORD.toCharArray()) }.exceptionOrNull() is RestoreIncompatible)
+        assertTrue(target.db.keyStoreEntryDao().getAll().isEmpty())
     }
 
     @Test
     fun excludedToolsAreNotExported() = runBlocking {
         source.seed()
         val backup = source.service.exportEncrypted(PASSWORD.toCharArray(), setOf(BackupToolKeys.KEY_STORE))
-        val report = target.service.importEncrypted(backup, PASSWORD.toCharArray())
-        assertEquals(listOf(BackupToolKeys.KEY_STORE), report.restored)
+        target.applyBackup(backup, PASSWORD.toCharArray())
+        assertEquals(1, target.db.keyStoreEntryDao().getAll().size)
         assertEquals(0, target.exportSections().getValue(BackupToolKeys.NOTES).getJSONArray("records").length())
     }
 
@@ -159,9 +172,42 @@ class BackupRoundTripTest {
         source.seed()
         source.notes.deleteNote("7d0a4f0e-2b8b-4d5e-8a4c-3f1e2d6c7b02")
         val backup = source.service.exportEncrypted(PASSWORD.toCharArray(), source.toolKeys)
-        target.service.importEncrypted(backup, PASSWORD.toCharArray())
+        target.applyBackup(backup, PASSWORD.toCharArray())
         assertEquals(0, target.exportSections().getValue(BackupToolKeys.NOTES).getJSONArray("records").length())
         assertEquals(1, target.exportSections().getValue(BackupToolKeys.KEY_STORE).getJSONArray("records").length())
+    }
+
+    @Test
+    fun invalidBackupsLeaveExistingDataUntouched() = runBlocking {
+        source.seed()
+        target.seed()
+        target.notes.deleteNote("7d0a4f0e-2b8b-4d5e-8a4c-3f1e2d6c7b02")
+        val before = target.exportSections().mapValues { canonical(it.value) }
+        val backup = source.service.exportEncrypted(PASSWORD.toCharArray(), source.toolKeys)
+        val damaged = JSONObject(backup)
+        val text = damaged.getString("ciphertext")
+        damaged.put("ciphertext", (if (text.first() == 'A') "B" else "A") + text.drop(1))
+        val payload = crypto.decrypt(JSONObject(backup), PASSWORD.toCharArray())
+        payload.getJSONObject("inventory").put("entryId", JSONArray())
+        val mismatch = crypto.encrypt(payload, PASSWORD.toCharArray()).toString()
+        for (bad in listOf(backup.take(backup.length / 2), damaged.toString(), mismatch)) {
+            val password = PASSWORD.toCharArray()
+            assertTrue(runCatching { target.applyBackup(bad, password) }.isFailure)
+            assertTrue(password.all { it == '\u0000' })
+            assertEquals(before, target.exportSections().mapValues { canonical(it.value) })
+        }
+    }
+
+    @Test
+    fun olderBackupWithoutInventoryStillRestores() = runBlocking {
+        source.seed()
+        val backup = source.service.exportEncrypted(PASSWORD.toCharArray(), source.toolKeys)
+        val payload = crypto.decrypt(JSONObject(backup), PASSWORD.toCharArray())
+        payload.remove("inventory")
+        val legacy = crypto.encrypt(payload, PASSWORD.toCharArray()).toString()
+        target.applyBackup(legacy, PASSWORD.toCharArray())
+        assertEquals(source.exportSections().mapValues { canonical(it.value) },
+            target.exportSections().mapValues { canonical(it.value) })
     }
 
     @Test
@@ -169,11 +215,181 @@ class BackupRoundTripTest {
         source.seed()
         val backup = source.service.exportEncrypted(PASSWORD.toCharArray(), source.toolKeys)
         try {
-            target.service.importEncrypted(backup, "wrong password".toCharArray())
+            target.applyBackup(backup, "wrong password".toCharArray())
             fail("import with the wrong password succeeded")
         } catch (_: Exception) {
         }
         assertEquals(0, target.exportSections().getValue(BackupToolKeys.KEY_STORE).getJSONArray("records").length())
+    }
+
+    @Test
+    fun previewProtectsChangedAndDeletedNotesAndRejectsStalePlans() = runBlocking {
+        source.seed()
+        val id = "7d0a4f0e-2b8b-4d5e-8a4c-3f1e2d6c7b02"
+        val backup = source.service.exportEncrypted(PASSWORD.toCharArray(), source.toolKeys)
+        val stale = target.restore.verify(backup, PASSWORD.toCharArray())
+        target.seed()
+        target.notes.updateNote(id, "Newer", "local content", "")
+        assertTrue(runCatching { target.restore.restore(stale, false) }.exceptionOrNull() is RestoreChanged)
+        target.applyBackup(backup, PASSWORD.toCharArray())
+        assertEquals("Newer", target.notes.exportRecords().single().title)
+        target.notes.deleteNote(id)
+        target.applyBackup(backup, PASSWORD.toCharArray())
+        assertTrue(target.notes.exportRecords().isEmpty())
+    }
+
+    @Test
+    fun checksStorageAndSessionAtApply() = runBlocking {
+        source.seed()
+        val backup = source.service.exportEncrypted(PASSWORD.toCharArray(), source.toolKeys)
+        val preview = target.restore.verify(backup, PASSWORD.toCharArray())
+        target.freeSpace = 0
+        assertTrue(runCatching { target.restore.restore(preview, false) }.exceptionOrNull() is BackupSizeException)
+        target.freeSpace = Long.MAX_VALUE
+        target.version++
+        assertTrue(runCatching { target.restore.restore(preview, false) }.isFailure)
+        preview.close()
+        assertTrue(target.db.keyStoreEntryDao().getAll().isEmpty())
+    }
+
+    @Test
+    fun trialAndInterruptedPublishLeaveVaultPreferencesAndDatabaseUntouched() = runBlocking {
+        source.seed()
+        val backup = source.service.exportEncrypted(PASSWORD.toCharArray(), source.toolKeys)
+        val payload = crypto.decrypt(JSONObject(backup), PASSWORD.toCharArray())
+        payload.remove("inventory")
+        val tools = payload.getJSONObject("tools")
+        fun add(key: String, data: JSONObject) {
+            tools.put(key, JSONObject().put("schemaVersion", 1).put("payload", data))
+        }
+        add(BackupToolKeys.VAULT, JSONObject().put("files", JSONArray().put(JSONObject()
+            .put("fileId", java.util.UUID.randomUUID().toString()).put("name", "test.bin")
+            .put("mimeType", "application/octet-stream").put("createdAtMillis", T1).put("bytes", "AQID"))))
+        add(BackupToolKeys.APP_LOCK, JSONObject().put("apps", JSONArray().put(JSONObject()
+            .put("packageName", "org.example.test").put("label", "Test"))))
+        val data = crypto.encrypt(payload, PASSWORD.toCharArray()).toString()
+        val cache = com.daykit.feature.applock.data.LockedPackageCache(target.isolated)
+        val vault = File(target.root, "vault")
+        val preview = target.restore.verify(data, PASSWORD.toCharArray())
+        assertTrue(cache.getPackages().isNullOrEmpty())
+        assertFalse(vault.exists())
+        target.lockDuringPublish = true
+        assertTrue(runCatching { target.restore.restore(preview, false) }.exceptionOrNull() is com.daykit.core.security.SensitiveDataLockedException)
+        assertTrue(cache.getPackages().isNullOrEmpty())
+        assertTrue(vault.listFiles().isNullOrEmpty())
+        assertFalse(target.journal.pending())
+        assertTrue(target.db.keyStoreEntryDao().getAll().isEmpty())
+        target.lockDuringPublish = false
+        target.applyBackup(data, PASSWORD.toCharArray())
+        assertEquals(setOf("org.example.test"), cache.getPackages())
+        assertEquals(1, vault.listFiles()?.size)
+        assertFalse(target.journal.pending())
+    }
+
+    @Test
+    fun startupRecoveryUsesDurableCommitMarker() = runBlocking {
+        val prefs = target.isolated.getSharedPreferences("test", 0)
+        prefs.edit().putLong("test", 42L).commit()
+        for (commit in listOf(false, true)) {
+            RestoreWorkspace(target.isolated, true).use { workspace ->
+                workspace.getSharedPreferences("test", 0).edit().putLong("test", 12L).commit()
+                val result = runCatching {
+                    target.db.withTransaction {
+                        target.journal.publish(target.db, workspace)
+                        if (!commit) error("simulated interruption")
+                    }
+                }
+                assertEquals(commit, result.isSuccess)
+                assertTrue(target.journal.pending())
+                target.journal.recover(target.db)
+                assertEquals(if (commit) 12L else 42L, prefs.getLong("test", 0L))
+                assertFalse(target.journal.pending())
+            }
+        }
+    }
+
+    @Test
+    fun toolPreferencesRequireOptInAndFocusIsVerified() = runBlocking {
+        source.seed()
+        val raw = source.service.exportEncrypted(PASSWORD.toCharArray(), source.toolKeys)
+        val payload = crypto.decrypt(JSONObject(raw), PASSWORD.toCharArray())
+        val tools = payload.getJSONObject("tools")
+        tools.put(BackupToolKeys.APP_PREFERENCES, JSONObject().put("schemaVersion", 1).put("payload",
+            JSONObject().put("theme", "DARK").put("haptics", true).put("expenseWidget", true)
+                .put("habitWidget", false).put("currency", "INR").put("homeHiddenTools", JSONArray().put("test"))))
+        tools.put(BackupToolKeys.EVENT_LIGHT, JSONObject().put("schemaVersion", 2).put("payload",
+            JSONObject().put("thicknessDp", 8).put("colorTemp", 0.7)))
+        tools.put(BackupToolKeys.FOCUS, JSONObject().put("schemaVersion", 2).put("payload",
+            JSONObject().put("groups", JSONArray().put(JSONObject().put("groupId", "group").put("name", "Focus")))
+                .put("blocks", JSONArray().put(JSONObject().put("packageName", "org.example.expired").put("lockUntilMillis", 1L)))))
+        val data = crypto.encrypt(payload, PASSWORD.toCharArray()).toString()
+        val prefs = target.isolated.getSharedPreferences("app_prefs", 0)
+        prefs.edit().putString("theme_mode", "LIGHT").commit()
+        val preview = target.restore.verify(data, PASSWORD.toCharArray())
+        assertEquals(1, preview.counts.single { it.tool == BackupToolKeys.FOCUS }.added)
+        assertEquals("LIGHT", prefs.getString("theme_mode", null))
+        assertTrue(target.restore.restore(preview, false))
+        assertEquals("LIGHT", prefs.getString("theme_mode", null))
+        assertTrue(target.restore.restore(target.restore.verify(data, PASSWORD.toCharArray()), true))
+        assertEquals("DARK", prefs.getString("theme_mode", null))
+        assertEquals(setOf("test"), prefs.getStringSet("home_hidden_tools", null))
+        assertTrue(target.db.focusGroupDao().getGroup("group") != null)
+        assertFalse(target.journal.pending())
+    }
+
+    @Test
+    fun billMonthAndActiveTimerSurviveDifferentIncomingIds() = runBlocking {
+        source.seed()
+        val db = target.db
+        val change = source.db.expenseDao().getAllBillAmounts().single()
+        db.expenseDao().upsertBillAmount(change.copy(id = 0, changeId = "local", amountMinor = 5L))
+        val session = source.db.dayflowDao().getSessions().single().copy(state = "paused", finishedAtMillis = null)
+        source.db.dayflowDao().upsertSession(session)
+        db.dayflowDao().upsertSession(session.copy(id = "local", startedAtMillis = T1 - 1000))
+        val backup = source.service.exportEncrypted(PASSWORD.toCharArray(), source.toolKeys)
+        target.applyBackup(backup, PASSWORD.toCharArray())
+        assertEquals(5L, db.expenseDao().getAllBillAmounts().single().amountMinor)
+        assertEquals("local", db.dayflowDao().getActiveSession()?.id)
+    }
+
+    @Test
+    fun encryptedDatabaseReopensAndRecoversWithAndroidKeystore() = runBlocking {
+        System.loadLibrary("sqlcipher")
+        val name = "restore-fixture-" + java.util.UUID.randomUUID()
+        val hardware = com.daykit.core.security.AndroidKeyStoreCrypto(name)
+        val settings = com.daykit.core.security.SensitiveValueCipher(hardware)
+        val key = ByteArray(32).also(SecureRandom()::nextBytes)
+        val records = SessionValueCipher { key.copyOf() }
+        fun open() = Room.databaseBuilder(context, DayKitDatabase::class.java, name)
+            .openHelperFactory(net.zetetic.database.sqlcipher.SupportOpenHelperFactory(key.copyOf())).build()
+        try {
+            source.seed()
+            val data = source.service.exportEncrypted(PASSWORD.toCharArray(), source.toolKeys)
+            val db = open()
+            try {
+                val restore = RestoreCoordinator(target.isolated, db, source.service, records, settings, { 1L })
+                assertTrue(restore.restore(restore.verify(data, PASSWORD.toCharArray()), false))
+                RestoreWorkspace(target.isolated, true).use { workspace ->
+                    workspace.getSharedPreferences("fixture", 0).edit().putString("value", "new").commit()
+                    db.withTransaction { RestoreJournal(target.isolated, settings).publish(db, workspace) }
+                }
+            } finally { db.close() }
+            val reopened = open()
+            try {
+                val journal = RestoreJournal(target.isolated, com.daykit.core.security.SensitiveValueCipher(
+                    com.daykit.core.security.AndroidKeyStoreCrypto(name)))
+                assertTrue(journal.pending())
+                journal.recover(reopened)
+                assertFalse(journal.pending())
+                assertEquals("new", target.isolated.getSharedPreferences("fixture", 0).getString("value", null))
+                assertEquals(source.notes.exportRecords(), SecureNoteRepository(reopened.secureNoteDao(), records).exportRecords())
+                assertEquals(1, reopened.keyStoreEntryDao().getAll().size)
+            } finally { reopened.close() }
+        } finally {
+            hardware.deleteKey()
+            key.fill(0)
+            context.deleteDatabase(name)
+        }
     }
 
     /** One independent "phone": its own in-memory DB, session key and contributors. */
@@ -183,6 +399,28 @@ class BackupRoundTripTest {
             .build()
         private val key = ByteArray(32).also(SecureRandom()::nextBytes)
         private val cipher = SessionValueCipher { key.copyOf() }
+        val root = File(context.cacheDir, java.util.UUID.randomUUID().toString()).apply { mkdirs() }
+        val isolated = object : android.content.ContextWrapper(context) {
+            private val prefs = mutableMapOf<String, RestorePreferences>()
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir() = root
+            override fun getCacheDir() = root
+            override fun getNoBackupFilesDir() = root
+            override fun getSharedPreferences(name: String, mode: Int) =
+                prefs.getOrPut(name) { RestorePreferences(emptyMap<String, Any>()) }
+        }
+        val journal = RestoreJournal(isolated, cipher)
+        var freeSpace = Long.MAX_VALUE
+        var version = 1L
+        var lockDuringPublish = false
+        val restore by lazy {
+            RestoreCoordinator(isolated, db, service, cipher, cipher, {
+                if (lockDuringPublish && journal.pending()) 2L else version
+            }, { freeSpace })
+        }
+        suspend fun applyBackup(data: String, password: CharArray) {
+            assertTrue(restore.restore(restore.verify(data, password), false))
+        }
         val notes = SecureNoteRepository(db.secureNoteDao(), cipher)
 
         val contributors: List<BackupContributor> = listOf(
@@ -194,7 +432,7 @@ class BackupRoundTripTest {
             ReminderBackupContributor(ReminderRepository(db.reminderDao())),
         )
         val toolKeys = contributors.map { it.toolKey }.toSet()
-        val service = DayKitBackupService(crypto, contributors)
+        val service = DayKitBackupService(crypto, contributors, db)
 
         suspend fun seed() = contributors.forEach { it.importJson(fixtures.getValue(it.toolKey)) }
 

@@ -57,6 +57,7 @@ private data class StorageStats(
 
 @Composable
 fun DataStorageScreen(container: AppContainer, onBack: () -> Unit) {
+    val authorize = rememberSensitiveActions(container)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val accents = MaterialTheme.extendedColors.accents
@@ -71,9 +72,12 @@ fun DataStorageScreen(container: AppContainer, onBack: () -> Unit) {
     fun writeExport(uri: Uri, what: String, produce: suspend () -> Pair<String, Int>) {
         scope.launch {
             busy = true
+            val generation = container.sensitiveKeyManager.unlockGeneration()
             runCatching {
                 val (text, count) = produce()
                 withContext(Dispatchers.IO) {
+                    check(container.sensitiveKeyManager.isUnlocked() &&
+                        generation == container.sensitiveKeyManager.unlockGeneration()) { "DayKit locked" }
                     val out = runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
                         ?: context.contentResolver.openOutputStream(uri)
                         ?: error("Could not open the file")
@@ -106,6 +110,7 @@ fun DataStorageScreen(container: AppContainer, onBack: () -> Unit) {
         // picker was open; the write resumes after the user unlocks again.
         if (uri != null) {
             container.sensitiveKeyManager.runWhenUnlocked {
+                authorize("Export plaintext notes to the selected document") {
                 writeExport(uri, "notes") {
                     val records = container.secureNoteRepository.exportRecords()
                     val notes = records.map {
@@ -121,6 +126,7 @@ fun DataStorageScreen(container: AppContainer, onBack: () -> Unit) {
                         )
                     }
                     DataExports.notesMarkdown(notes) to notes.size
+                }
                 }
             }
         }
@@ -139,18 +145,10 @@ fun DataStorageScreen(container: AppContainer, onBack: () -> Unit) {
             expensesLauncher.launch("daykit-expenses-${LocalDate.now()}.csv")
         },
     )
-    val notesExport = rememberPinGatedChange<Unit>(
-        container = container,
-        title = "Export notes",
-        message = {
-            "Your notes will be saved as a readable, unencrypted file. " +
-                "Enter your master ${container.credentialRepository.credentialKind().label} to continue."
-        },
-        apply = {
-            container.sensitiveKeyManager.expectingActivityResult = true
-            notesLauncher.launch("daykit-notes-${LocalDate.now()}.md")
-        },
-    )
+    fun selectNotesDestination() {
+        container.sensitiveKeyManager.expectingActivityResult = true
+        notesLauncher.launch("daykit-notes-${LocalDate.now()}.md")
+    }
 
     SettingsSubPage(title = "Data & Storage", onBack = onBack) {
         item { SectionHeader("Storage", topPadding = 0.dp) }
@@ -211,7 +209,7 @@ fun DataStorageScreen(container: AppContainer, onBack: () -> Unit) {
                     trailing = { NavChevron() },
                     onClick = {
                         message = null
-                        notesExport.request(Unit, true)
+                        selectNotesDestination()
                     },
                 )
             }

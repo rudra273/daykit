@@ -81,6 +81,7 @@ data class HomeSpotlightCard(
 data class HomeFeatureBannerSpec(
     val id: String,
     val route: String,
+    val targetRoute: String = route,
     val tier: HomeBannerTier,
     val style: SpotlightCardStyle,
     val title: String,
@@ -98,7 +99,7 @@ data class HomeFeatureBannerSpec(
         subtitle = subtitle,
         ctaLabel = ctaLabel,
         art = art,
-        action = SpotlightAction.OpenRoute(route),
+        action = SpotlightAction.OpenRoute(targetRoute),
     )
 }
 
@@ -139,6 +140,7 @@ object HomeBannerEngine {
         HomeFeatureBannerSpec(
             id = "feature_focus",
             route = Routes.TOOL_FOCUS,
+            targetRoute = Routes.TOOL_FOCUS_SHORTS,
             tier = HomeBannerTier.BestFeature,
             style = SpotlightCardStyle.VibrantGlass,
             title = "Doomscrolling again?",
@@ -295,7 +297,7 @@ object HomeBannerEngine {
             subtitle = "Limit your Reels & Shorts, or start a strict lock-in.",
             ctaLabel = "Open Focus",
             art = SpotlightArt.Focus,
-            action = SpotlightAction.OpenRoute(Routes.TOOL_FOCUS),
+            action = SpotlightAction.OpenRoute(Routes.TOOL_FOCUS_SHORTS),
         ),
         HomeSpotlightCard(
             id = "evergreen_device",

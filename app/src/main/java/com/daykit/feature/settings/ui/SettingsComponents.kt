@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -175,7 +176,9 @@ internal fun <T : Any> rememberPinGatedChange(
     // Re-read on each composition so switching PIN <-> Password immediately updates the prompt.
     val credentialKind = container.credentialRepository.credentialKind()
 
-    pending?.let { value ->
+    val unlocked by container.sensitiveKeyManager.unlockedFlow.collectAsState()
+    LaunchedEffect(unlocked) { if (!unlocked) pending = null }
+    pending?.takeIf { unlocked }?.let { value ->
         ConfirmPinSheet(
             credentialKind = credentialKind,
             title = title,
@@ -186,10 +189,13 @@ internal fun <T : Any> rememberPinGatedChange(
                 error = null
             },
             onConfirm = { pin ->
+                val generation = container.sensitiveKeyManager.unlockGeneration()
                 scope.launch {
                     val result = withContext(Dispatchers.Default) {
                         container.credentialRepository.verify(pin.toCharArray())
                     }
+                    if (pending != value || !container.sensitiveKeyManager.isUnlocked() ||
+                        generation != container.sensitiveKeyManager.unlockGeneration()) return@launch
                     if (result is PinVerifyResult.Success) {
                         apply(value)
                         pending = null
@@ -232,6 +238,11 @@ internal fun CredentialField(
     supportingText: String? = null,
 ) {
     HideOverlayWindows()
+    val dialog = (androidx.compose.ui.platform.LocalView.current.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+    androidx.compose.runtime.DisposableEffect(dialog) {
+        dialog?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { }
+    }
     AppTextField(
         value = value,
         onValueChange = { onValueChange(CredentialRepository.sanitize(it, kind)) },
@@ -257,6 +268,9 @@ internal fun ConfirmPinSheet(
     showFingerprint: Boolean = false,
     onFingerprint: (() -> Unit)? = null,
 ) {
+    val host = androidx.activity.compose.LocalActivity.current as? com.daykit.MainActivity
+    val keys = (host?.application as? com.daykit.DayKitApplication)?.container?.sensitiveKeyManager
+    if (keys != null) com.daykit.core.security.SensitiveScreen(keys)
     var pin by remember { mutableStateOf("") }
     // Clear the PIN field whenever a new error arrives from the caller.
     LaunchedEffect(error) {

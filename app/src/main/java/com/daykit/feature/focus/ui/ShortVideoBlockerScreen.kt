@@ -734,7 +734,7 @@ private fun ShortVideoRuleSheet(
                             color = MaterialTheme.extendedColors.textMuted,
                         )
                         Text(
-                            text = if (exhausted) "Locks now" else "${FocusUsageTracker.formatUsage(leftMillis)} left",
+                            text = if (exhausted) "Locks now" else "${FocusUsageTracker.formatRemaining(leftMillis)} left",
                             style = MaterialTheme.typography.bodySmall.tabularNums,
                             fontWeight = FontWeight.SemiBold,
                             color = if (exhausted) danger else teal,

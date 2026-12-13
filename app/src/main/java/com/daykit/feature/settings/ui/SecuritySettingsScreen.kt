@@ -2,8 +2,10 @@
 
 package com.daykit.feature.settings.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import com.daykit.core.security.setMaster
 import android.os.Build
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteForever
@@ -113,6 +115,23 @@ fun SecuritySettingsScreen(
     var showAntiTheftDisclosure by remember { mutableStateOf(false) }
 
     var credentialKind by remember { mutableStateOf(container.credentialRepository.credentialKind()) }
+    val authorize = rememberSensitiveActions(container)
+    val keyStoreLock by remember(container) {
+        container.secureSettingRepository.observeKeyStoreLock()
+    }.collectAsStateWithLifecycle(initialValue = null)
+    var keyStoreLockError by remember { mutableStateOf<String?>(null) }
+    fun saveKeyStoreLock(enabled: Boolean) {
+        scope.launch {
+            keyStoreLockError = null
+            try {
+                container.secureSettingRepository.setKeyStoreLock(enabled)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                keyStoreLockError = "Couldn’t update Key Store Lock. Try again."
+            }
+        }
+    }
     var showChangePin by remember { mutableStateOf(false) }
     var changePinMessage by remember { mutableStateOf<String?>(null) }
     var biometricMessage by remember { mutableStateOf<String?>(null) }
@@ -252,7 +271,8 @@ fun SecuritySettingsScreen(
                     AppListRow(
                         headline = "Change Master PIN or Password",
                         supporting = if (credentialKind == CredentialKind.Pin) {
-                            "Currently a PIN"
+                            val digits = container.credentialRepository.pinLength()
+                            if (digits < 8) "$digits-digit PIN · Upgrade to 8 digits" else "$digits-digit PIN"
                         } else {
                             "Currently a password"
                         },
@@ -318,6 +338,25 @@ fun SecuritySettingsScreen(
                         },
                     )
                     RowDivider()
+                    AppListRow(
+                        headline = "Key Store Lock",
+                        supporting = "Confirm your identity once each time you open Key Store.",
+                        leadingIcon = Icons.Rounded.Lock,
+                        leadingAccent = accents.teal,
+                        trailing = {
+                            AppSwitch(
+                                checked = keyStoreLock != false,
+                                enabled = keyStoreLock != null,
+                                onCheckedChange = { enable ->
+                                    if (enable) saveKeyStoreLock(true)
+                                    else authorize("Turn off Key Store Lock for anyone using unlocked DayKit") {
+                                        saveKeyStoreLock(false)
+                                    }
+                                },
+                            )
+                        },
+                    )
+                    RowDivider()
                     // Lock grace window after leaving the app
                     AppListRow(
                         headline = "Auto-Lock",
@@ -329,6 +368,7 @@ fun SecuritySettingsScreen(
                     )
                 }
             }
+            keyStoreLockError?.let { msg -> item { SettingsFootnote(msg) } }
             changePinMessage?.let { msg -> item { SettingsFootnote(msg) } }
             biometricMessage?.let { msg -> item { SettingsFootnote(msg) } }
             item { SectionHeader("Privacy") }
@@ -390,7 +430,7 @@ fun SecuritySettingsScreen(
                     )
                 }
             }
-            item { SettingsFootnote("Copied Key Store values are hidden from the clipboard preview and cleared after this time.") }
+            item { SettingsFootnote("DayKit tries to clear copied secrets after this time. For high-risk fields it requests clearing within 15 seconds, even when automatic clearing is off.") }
             item { SectionHeader("App Lock") }
             item {
                 AppCard(contentPadding = PaddingValues(0.dp)) {
@@ -486,8 +526,18 @@ fun SecuritySettingsScreen(
             }
     }
 
+    val unlocked by container.sensitiveKeyManager.unlockedFlow.collectAsStateWithLifecycle()
+    LaunchedEffect(unlocked) {
+        if (!unlocked) {
+            showChangePin = false
+            showBiometricDisableConfirm = false
+            showScreenshotDisableConfirm = false
+            showResetDayKit = false
+        }
+    }
     // ---- Change PIN sheet ----
     if (showChangePin) {
+        com.daykit.core.security.SensitiveScreen(container.sensitiveKeyManager)
         ChangePinSheet(
             currentKind = credentialKind,
             onDismiss = { showChangePin = false },
@@ -498,26 +548,8 @@ fun SecuritySettingsScreen(
                             container.credentialRepository.verify(oldPin.toCharArray())
                         }
                         if (result is PinVerifyResult.Success) {
-                            // Re-wrap the sensitive-data key under the new PIN FIRST.
-                            // If this fails we do not change the PIN, so the vault /
-                            // key store / notes can never be orphaned. If the key was
-                            // somehow never created (shouldn't happen post-onboarding),
-                            // create it under the new PIN rather than leaving the tools
-                            // permanently unusable.
-                            val rewrapped = withContext(Dispatchers.Default) {
-                                if (container.sensitiveKeyManager.isInitialized()) {
-                                    container.sensitiveKeyManager.rewrap(oldPin.toCharArray(), newPin.toCharArray())
-                                } else {
-                                    container.sensitiveKeyManager.initialize(newPin.toCharArray())
-                                    true
-                                }
-                            }
-                            if (!rewrapped) {
-                                onError("Could not update PIN. Please try again.")
-                                return@runCatching
-                            }
                             withContext(Dispatchers.Default) {
-                                container.credentialRepository.saveCredential(newPin.toCharArray(), newKind)
+                                container.credentialRepository.setMaster(container.sensitiveKeyManager, newPin, newKind, oldPin)
                             }
                             credentialKind = newKind
                             changePinMessage = if (newKind == CredentialKind.Pin) "PIN updated" else "Password updated"
@@ -525,12 +557,12 @@ fun SecuritySettingsScreen(
                             showChangePin = false
                         } else {
                             onError(
-                                (result as? PinVerifyResult.LockedOut)?.let { result.errorMessageOrNull() }
+                                result.errorMessageOrNull(credentialKind)
                                     ?: "Current ${credentialKind.label} is incorrect",
                             )
                         }
                     }.onFailure { error ->
-                        onError(error.message ?: "Could not update PIN")
+                        onError(if (newKind == CredentialKind.Pin) "Could not save this PIN securely. Retry or choose a long password." else "Could not update securely. Check storage and retry.")
                     }
                 }
             },
@@ -716,7 +748,7 @@ fun SecuritySettingsScreen(
             credentialLabel = credentialKind.label,
             antiTheftActive = isAdminActive,
             onDismiss = { showResetDayKit = false },
-            onConfirmReset = {
+            onConfirmReset = { authorize("Permanently erase all local DayKit data") {
                 showResetDayKit = false
                 scope.launch {
                     withContext(Dispatchers.IO) {
@@ -731,7 +763,7 @@ fun SecuritySettingsScreen(
                     )
                     Runtime.getRuntime().exit(0)
                 }
-            },
+            } },
         )
     }
 
@@ -773,7 +805,8 @@ private fun ChangePinSheet(
     var saving by remember { mutableStateOf(false) }
 
     val pinsMatch = newPin == confirmNewPin
-    val newPinError = CredentialRepository.newCredentialError(newPin, newKind)
+    var length by remember { mutableStateOf(CredentialRepository.RECOMMENDED_PIN_LENGTH) }
+    val newPinError = CredentialRepository.newCredentialError(newPin, newKind, length)
     val canChangePin = oldPin.isNotEmpty() &&
         newPinError == null &&
         pinsMatch &&
@@ -818,10 +851,16 @@ private fun ChangePinSheet(
                     )
                 }
             }
+            if (newKind == CredentialKind.Pin) PinLengthPicker(length) {
+                length = it
+                newPin = ""
+                confirmNewPin = ""
+                error = null
+            }
             CredentialField(
                 value = newPin,
                 onValueChange = {
-                    newPin = it
+                    newPin = if (newKind == CredentialKind.Pin) it.take(length) else it
                     error = null
                 },
                 kind = newKind,
@@ -832,7 +871,7 @@ private fun ChangePinSheet(
             CredentialField(
                 value = confirmNewPin,
                 onValueChange = {
-                    confirmNewPin = it
+                    confirmNewPin = if (newKind == CredentialKind.Pin) it.take(length) else it
                     error = null
                 },
                 kind = newKind,
@@ -1079,5 +1118,33 @@ private fun ResetDayKitSheet(
                 onClick = onDismiss,
             )
         }
+    }
+}
+
+@Composable
+internal fun PinLengthPicker(length: Int, onSelect: (Int) -> Unit) {
+    var custom by remember { mutableStateOf(false) }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            for (size in listOf(6, 8)) {
+                FilterChipButton(
+                    text = "$size digits",
+                    selected = !custom && length == size,
+                    onClick = { custom = false; onSelect(size) },
+                )
+            }
+            FilterChipButton(text = "Custom", selected = custom, onClick = {
+                custom = true
+                onSelect(length)
+            })
+        }
+        if (custom) {
+            androidx.compose.material3.Slider(
+                value = length.toFloat(), valueRange = 6f..12f, steps = 5,
+                onValueChange = { onSelect(it.toInt()) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.lg),
+            )
+        }
+        Text(if (custom) "$length digits" else "8 digits recommended", style = MaterialTheme.typography.bodySmall)
     }
 }

@@ -131,12 +131,13 @@ class SecureNoteRepository(
 
     suspend fun addImage(noteId: String, bytes: ByteArray) {
         require(bytes.isNotEmpty()) { "Image is empty" }
-        val payload = cipher.encryptBytes(bytes, aad = AAD_IMAGE)
+        val imageId = UUID.randomUUID().toString()
+        val payload = imageCipher(noteId, imageId).encryptBytes(bytes, aad = AAD_IMAGE)
         val nextPosition = dao.maxImagePosition(noteId) + 1
         dao.upsertImage(
             SecureNoteImageEntity(
                 id = 0,
-                imageId = UUID.randomUUID().toString(),
+                imageId = imageId,
                 noteId = noteId,
                 imageCiphertext = payload.ciphertext,
                 imageIv = payload.iv,
@@ -155,7 +156,7 @@ class SecureNoteRepository(
             SecureNoteImage(
                 imageId = imageId,
                 noteId = noteId,
-                bytes = cipher.decryptBytes(CipherPayload(imageCiphertext, imageIv), aad = AAD_IMAGE),
+                bytes = imageCipher(noteId, imageId).decryptBytes(CipherPayload(imageCiphertext, imageIv), aad = AAD_IMAGE),
                 position = position,
                 createdAtMillis = createdAtMillis,
             )
@@ -167,7 +168,7 @@ class SecureNoteRepository(
 
     /** Returns every live note, propagating [SensitiveDataLockedException] so exports never write empty backups. */
     suspend fun exportRecords(): List<SecureNoteBackupRecord> {
-        return dao.getAll().mapNotNull { entity -> entity.toDomainOrThrowIfLocked() }
+        return dao.getAll().map { entity -> checkNotNull(entity.toDomainOrThrowIfLocked()) { "An encrypted note could not be read. Backup stopped." } }
             .map { note ->
                 SecureNoteBackupRecord(
                     noteId = note.noteId,
@@ -243,7 +244,7 @@ class SecureNoteRepository(
         images.forEach { image ->
             if (image.bytes.isEmpty()) return@forEach
             if (dao.getImageById(image.imageId) != null) return@forEach
-            val payload = cipher.encryptBytes(image.bytes, aad = AAD_IMAGE)
+            val payload = imageCipher(image.noteId, image.imageId).encryptBytes(image.bytes, aad = AAD_IMAGE)
             dao.upsertImage(
                 SecureNoteImageEntity(
                     id = 0,
@@ -268,6 +269,7 @@ class SecureNoteRepository(
         createdAtMillis: Long,
         updatedAtMillis: Long,
     ): SecureNoteEntity {
+        val cipher = com.daykit.core.security.RecordCipher(this.cipher, noteId)
         val titlePayload = cipher.encryptString(title, aad = AAD_TITLE)
         val contentPayload = cipher.encryptString(content, aad = AAD_CONTENT)
         val labelsPayload = cipher.encryptString(labels, aad = AAD_LABELS)
@@ -288,6 +290,7 @@ class SecureNoteRepository(
 
     private fun SecureNoteEntity.toDomainOrThrowIfLocked(): SecureNote? {
         val result = runCatching {
+            val cipher = com.daykit.core.security.RecordCipher(cipher, noteId)
             SecureNote(
                 id = id,
                 noteId = noteId,
@@ -304,6 +307,9 @@ class SecureNoteRepository(
         if (error is SensitiveDataLockedException) throw error
         return result.getOrNull()
     }
+
+    private fun imageCipher(note: String, image: String) =
+        com.daykit.core.security.RecordCipher(cipher, "${note.length}/$note/$image")
 
     private fun cleanLabels(labels: String): String {
         return labels.split(",")

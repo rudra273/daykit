@@ -48,6 +48,7 @@
     <application
         android:name=".DayKitApplication"
         android:allowBackup="false"
+        android:usesCleartextTraffic="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:enableOnBackInvokedCallback="true"
         android:fullBackupContent="@xml/backup_rules"
@@ -204,7 +205,7 @@
 
         <receiver
             android:name=".feature.widget.ExpenseQuickAddWidgetProvider"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -220,7 +221,7 @@
         <receiver
             android:name=".feature.widget.EventLightWidgetProvider"
             android:label="@string/widget_event_light_title"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -233,7 +234,7 @@
             android:name=".feature.widget.DayflowWidgetActionReceiver"
             android:exported="false" />
 
-        <receiver android:name=".feature.widget.DayflowWidgetProvider" android:exported="true">
+        <receiver android:name=".feature.widget.DayflowWidgetProvider" android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -246,7 +247,7 @@
 
         <receiver
             android:name=".feature.widget.HabitCheckInWidgetProvider"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="android.intent.action.DATE_CHANGED" />
@@ -271,7 +272,7 @@
         <receiver
             android:name=".feature.widget.ReminderWidgetProvider"
             android:label="@string/widget_reminders_title"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="android.intent.action.DATE_CHANGED" />
@@ -286,7 +287,7 @@
         <receiver
             android:name=".feature.widget.WeatherGlassWidgetProvider"
             android:label="@string/widget_weather_glass_title"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="android.intent.action.DATE_CHANGED" />
@@ -303,7 +304,7 @@
         <receiver
             android:name=".feature.widget.SolarArcWidgetProvider"
             android:label="@string/widget_solar_arc_title"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="android.intent.action.TIME_SET" />
@@ -316,7 +317,7 @@
         <receiver
             android:name=".feature.widget.RadialClockWidgetProvider"
             android:label="@string/widget_radial_clock_title"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="android.intent.action.TIME_SET" />
@@ -332,7 +333,7 @@
         <receiver
             android:name=".feature.widget.GlassClockWidgetProvider"
             android:label="@string/widget_glass_clock_title"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="android.intent.action.TIME_SET" />
@@ -351,7 +352,7 @@
         <receiver
             android:name=".feature.widget.StepsChartWidgetProvider"
             android:label="@string/widget_steps_chart_title"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="android.intent.action.DATE_CHANGED" />
@@ -365,7 +366,7 @@
         <receiver
             android:name=".feature.widget.BatteryBentoWidgetProvider"
             android:label="@string/widget_bento_battery_title"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="android.intent.action.ACTION_POWER_CONNECTED" />
@@ -378,7 +379,7 @@
         <receiver
             android:name=".feature.widget.AgendaBentoWidgetProvider"
             android:label="@string/widget_bento_agenda_title"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="android.intent.action.DATE_CHANGED" />

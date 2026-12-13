@@ -141,11 +141,12 @@ private fun OnboardingScaffold(
 
 @Composable
 fun SetupCredentialScreen(
-    onCredentialReady: (secret: String, kind: CredentialKind) -> Unit,
+    onCredentialReady: (String, CredentialKind, (String) -> Unit) -> Unit,
 ) {
     HideOverlayWindows()
     // Two-phase flow: enter, then confirm.
     var kind by remember { mutableStateOf(CredentialKind.Pin) }
+    var length by remember { mutableStateOf(CredentialRepository.RECOMMENDED_PIN_LENGTH) }
     var firstPin by remember { mutableStateOf<String?>(null) }
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -160,9 +161,9 @@ fun SetupCredentialScreen(
         kind == CredentialKind.Pin ->
             "Choose a ${CredentialRepository.MIN_PIN_LENGTH}–${CredentialRepository.MAX_PIN_LENGTH} digit PIN to secure DayKit"
         else -> "Choose a password of at least ${CredentialRepository.MIN_PASSWORD_LENGTH} characters, " +
-            "mixing letters with numbers or symbols. It is much harder to guess than a PIN."
+            "using several unrelated words."
     }
-    val validationError = CredentialRepository.newCredentialError(pin, kind)
+    val validationError = CredentialRepository.newCredentialError(pin, kind, length)
 
     fun submit() {
         if (saving) return
@@ -177,7 +178,7 @@ fun SetupCredentialScreen(
             error = "Please confirm you understand the master key warning below"
         } else if (pin == firstPin) {
             saving = true
-            onCredentialReady(pin, kind)
+            onCredentialReady(pin, kind) { saving = false; error = it; firstPin = null; pin = ""; declarationAccepted = false }
         } else {
             error = if (kind == CredentialKind.Pin) "PINs do not match" else "Passwords do not match"
             pin = ""
@@ -206,12 +207,12 @@ fun SetupCredentialScreen(
                 Spacer(Modifier.height(Spacing.sm))
             }
             if (kind == CredentialKind.Pin) {
-                val targetDots = if (confirming) {
-                    (firstPin?.length ?: CredentialRepository.MIN_PIN_LENGTH)
-                        .coerceIn(CredentialRepository.MIN_PIN_LENGTH, CredentialRepository.MAX_PIN_LENGTH)
-                } else {
-                    pin.length.coerceIn(CredentialRepository.MIN_PIN_LENGTH, CredentialRepository.MAX_PIN_LENGTH)
+                if (!confirming) com.daykit.feature.settings.ui.PinLengthPicker(length) {
+                    length = it
+                    pin = ""
+                    error = null
                 }
+                val targetDots = length
                 PinDots(
                     length = targetDots,
                     filledCount = pin.length.coerceAtMost(targetDots),
@@ -220,7 +221,7 @@ fun SetupCredentialScreen(
                 if (!confirming && pin.length >= CredentialRepository.MIN_PIN_LENGTH) {
                     Spacer(Modifier.height(Spacing.xs))
                     Text(
-                        text = "${pin.length} of ${CredentialRepository.MAX_PIN_LENGTH} digits",
+                        text = "${pin.length} of $length digits",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.extendedColors.textMuted,
                     )
@@ -229,7 +230,7 @@ fun SetupCredentialScreen(
                 PinPad(
                     onDigit = { d ->
                         if (!saving) {
-                            pin = CredentialRepository.sanitize(pin + d, kind)
+                            pin = CredentialRepository.sanitize(pin + d, kind).take(length)
                             error = null
                         }
                     },
@@ -273,7 +274,7 @@ fun SetupCredentialScreen(
                     confirming -> "Confirm & create key"
                     else -> "Continue"
                 },
-                enabled = !saving && if (confirming) pin.isNotEmpty() && declarationAccepted else validationError == null,
+                enabled = !saving && if (confirming) pin.isNotEmpty() && declarationAccepted else pin.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth(),
                 onClick = ::submit,
             )

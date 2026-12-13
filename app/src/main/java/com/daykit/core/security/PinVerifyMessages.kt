@@ -8,6 +8,7 @@ import java.util.concurrent.TimeUnit
  */
 fun PinVerifyResult.errorMessageOrNull(kind: CredentialKind = CredentialKind.Pin): String? = when (this) {
     is PinVerifyResult.Success -> null
+    PinVerifyResult.Unavailable -> "Secure storage unavailable. Retry or use an enrolled biometric."
     is PinVerifyResult.Wrong -> "Wrong ${kind.label}"
     is PinVerifyResult.LockedOut -> "Too many attempts. Try again in ${formatDuration(remainingMillis)}."
 }

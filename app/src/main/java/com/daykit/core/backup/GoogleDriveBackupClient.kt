@@ -9,24 +9,37 @@ import java.net.URL
 import java.time.Instant
 import java.util.UUID
 
-class GoogleDriveBackupClient {
+class GoogleDriveBackupClient internal constructor(
+    private val connectionFor: (URL) -> HttpURLConnection,
+) {
+    constructor() : this({ it.openConnection() as HttpURLConnection })
+
     suspend fun listBackups(accessToken: String): List<DriveBackupFile> {
         val folderId = findBackupFolder(accessToken) ?: return emptyList()
         val query = "'$folderId' in parents and trashed = false and " +
             "mimeType = '$BACKUP_MIME_TYPE' and " +
             "appProperties has { key='app' and value='$APP_PROPERTY_VALUE' } and " +
             "appProperties has { key='type' and value='$TYPE_PROPERTY_VALUE' }"
-        val fields = "files(id,name,createdTime,modifiedTime,size,appProperties)"
-        val url = URL(
-            "$DRIVE_FILES_URL?q=${query.urlEncoded()}&fields=${fields.urlEncoded()}&pageSize=100",
-        )
-        val response = url.openDriveConnection(accessToken, "GET").readJson()
-        val files = response.optJSONArray("files") ?: JSONArray()
-        return buildList {
+        val fields = "nextPageToken,incompleteSearch,files($FILE_FIELDS)"
+        val base = "$DRIVE_FILES_URL?q=${query.urlEncoded()}&fields=${fields.urlEncoded()}&pageSize=100"
+        val backups = linkedMapOf<String, DriveBackupFile>()
+        val seen = mutableSetOf<String>()
+        var token = ""
+        do {
+            check(seen.add(token)) { "Repeated Drive page" }
+            val url = URL(base + if (token.isEmpty()) "" else "&pageToken=${token.urlEncoded()}")
+            val response = url.openDriveConnection(accessToken, "GET").readJson()
+            check(!response.optBoolean("incompleteSearch")) { "Incomplete Drive listing" }
+            val files = response.getJSONArray("files")
             for (index in 0 until files.length()) {
-                files.optJSONObject(index)?.toDriveBackupFile()?.let(::add)
+                val item = files.getJSONObject(index)
+                if (item.optJSONObject("appProperties")?.optString("type") != TYPE_PROPERTY_VALUE) continue
+                val backup = checkNotNull(item.toDriveBackupFile())
+                backups[backup.id] = backup
             }
-        }.sortedByDescending { it.createdAtMillis }
+            token = response.optString("nextPageToken")
+        } while (token.isNotEmpty())
+        return backups.values.sortedByDescending { it.createdAtMillis }
     }
 
     suspend fun uploadBackup(
@@ -37,6 +50,7 @@ class GoogleDriveBackupClient {
         payloadVersion: Int = DayKitBackupService.PAYLOAD_VERSION,
         retainCount: Int = RETAIN_BACKUP_COUNT,
     ): DriveUploadResult {
+        require(retainCount > 0)
         val folderId = findBackupFolder(accessToken) ?: createBackupFolder(accessToken)
         val fileName = BackupFileNames.backupName(
             payloadVersion = payloadVersion,
@@ -52,9 +66,25 @@ class GoogleDriveBackupClient {
             createdAtMillis = createdAt.toEpochMilli(),
             payloadVersion = payloadVersion,
         )
-        val deletedCount = runCatching {
-            pruneBackups(accessToken = accessToken, retainCount = retainCount)
-        }.getOrDefault(0)
+        check(file.id.isNotBlank() && downloadBackup(accessToken, file.id) == encryptedBackup) {
+            "Drive verification failed. Previous backups were kept."
+        }
+        // Unverified uploads must never displace a good backup, even on a later run.
+        val properties = JSONObject().put("type", TYPE_PROPERTY_VALUE)
+        val confirmed = URL("$DRIVE_FILES_URL/${file.id.pathEncoded()}?fields=id,appProperties")
+            .openDriveConnection(accessToken, "PATCH", "application/json; charset=utf-8")
+            .writeJson(JSONObject().put("appProperties", properties))
+            .readJson()
+        check(confirmed.getString("id") == file.id &&
+            confirmed.getJSONObject("appProperties").getString("type") == TYPE_PROPERTY_VALUE)
+        val deletedCount = try {
+            pruneBackups(accessToken, retainCount, file.id)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A listing or retention failure does not invalidate a verified upload.
+            0
+        }
         return DriveUploadResult(file = file, deletedOldBackups = deletedCount)
     }
 
@@ -64,17 +94,21 @@ class GoogleDriveBackupClient {
             .readTextBody()
     }
 
-    suspend fun deleteBackup(accessToken: String, fileId: String) {
+    private suspend fun deleteBackup(accessToken: String, fileId: String) {
         URL("$DRIVE_FILES_URL/${fileId.pathEncoded()}")
             .openDriveConnection(accessToken, "DELETE")
             .readTextBody()
     }
 
-    suspend fun pruneBackups(
+    private suspend fun pruneBackups(
         accessToken: String,
-        retainCount: Int = RETAIN_BACKUP_COUNT,
+        retainCount: Int,
+        verifiedId: String,
     ): Int {
-        val oldBackups = DriveBackupRetention.backupsToDelete(listBackups(accessToken), retainCount)
+        val backups = listBackups(accessToken)
+        if (backups.none { it.id == verifiedId }) return 0
+        val oldBackups = DriveBackupRetention.backupsToDelete(backups, retainCount)
+        if (oldBackups.any { it.id == verifiedId }) return 0
         oldBackups.forEach { deleteBackup(accessToken, it.id) }
         return oldBackups.size
     }
@@ -113,7 +147,7 @@ class GoogleDriveBackupClient {
         val boundary = "daykit-${UUID.randomUUID()}"
         val appProperties = JSONObject()
             .put("app", APP_PROPERTY_VALUE)
-            .put("type", TYPE_PROPERTY_VALUE)
+            .put("type", "pending")
             .put("payloadVersion", payloadVersion.toString())
             .put("source", source.value)
             .put("createdAtMillis", createdAtMillis.toString())
@@ -192,7 +226,7 @@ class GoogleDriveBackupClient {
         contentType: String? = null,
     ): HttpURLConnection {
         require(protocol == "https") { "Google Drive requests must use HTTPS" }
-        return (openConnection() as HttpURLConnection).apply {
+        return connectionFor(this).apply {
             requestMethod = method
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
@@ -219,15 +253,12 @@ class GoogleDriveBackupClient {
     private fun HttpURLConnection.readTextBody(): String {
         return try {
             val code = responseCode
-            val body = if (code in 200..299) {
-                inputStream?.use(BackupLimits::readEnvelope).orEmpty()
-            } else {
-                errorStream?.use { BackupLimits.readBounded(it, 64 * 1024, "Drive error response too large").toString(Charsets.UTF_8) }.orEmpty()
-            }
             if (code !in 200..299) {
-                error("Drive request failed ($code): ${body.ifBlank { responseMessage }}")
+                errorStream?.close()
+                // Drive response bodies can contain private file or account details.
+                throw DriveRequestException(code)
             }
-            body
+            inputStream?.use(BackupLimits::readEnvelope).orEmpty()
         } finally {
             disconnect()
         }
@@ -255,3 +286,14 @@ class GoogleDriveBackupClient {
         private const val READ_TIMEOUT_MS = 30_000
     }
 }
+
+
+internal class DriveRequestException(val status: Int) : java.io.IOException(
+    when (status) {
+        401 -> "Reconnect Google Drive"
+        403 -> "Check Drive permissions and available storage"
+        404 -> "The Drive file is no longer available"
+        429 -> "Drive is busy. Try again later"
+        else -> "Drive request failed ($status)"
+    },
+)

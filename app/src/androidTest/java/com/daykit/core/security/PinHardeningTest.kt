@@ -37,6 +37,104 @@ class PinHardeningTest {
         context.getSharedPreferences(KEY_PREFS, Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences(CREDENTIAL_PREFS, Context.MODE_PRIVATE).edit().clear().commit()
         binding.clear()
+        CredentialEnvelopeStore(context, "testMigration").clear()
+    }
+
+    @Test
+    fun legacyPinLengthAndChanges() {
+        val store = CredentialEnvelopeStore(context, "testMigration")
+        val original = ByteArray(32).also(SecureRandom()::nextBytes)
+        writeLegacyWrap(PIN, original)
+        credentials().saveCredential(PIN.toCharArray(), CredentialKind.Pin)
+        credentialPrefs().edit().remove("pin_length").commit()
+        val keys = SensitiveKeyManager(context, hasher, binding, KEY_PREFS, store)
+        val repo = CredentialRepository(context, hasher, binding, prefsName = CREDENTIAL_PREFS, envelope = store)
+        assertEquals(6, repo.pinLength())
+        assertEquals(PinVerifyResult.Success, unlockWithMasterPin(repo, keys, PIN))
+        val hardware = PinHardwareBinding("daykit.testMigration.binding.v3")
+        if (!hardware.hasKey()) hardware.bind(ByteArray(32), true)
+        if (hardware.verifiedHardware()) {
+            repo.setMaster(keys, "48291537", CredentialKind.Pin, PIN)
+            assertEquals(8, repo.pinLength())
+            repo.setMaster(keys, NEW_PIN, CredentialKind.Pin, "48291537")
+            assertEquals(6, repo.pinLength())
+            keys.lock()
+            assertEquals(PinVerifyResult.Success, unlockWithMasterPin(repo, keys, NEW_PIN))
+        } else {
+            assertTrue(runCatching { repo.setMaster(keys, "48291537", CredentialKind.Pin, PIN) }.isFailure)
+            keys.lock()
+            assertEquals(PinVerifyResult.Success, unlockWithMasterPin(repo, keys, PIN))
+        }
+        assertArrayEquals(original, keys.requireKey())
+    }
+
+    @Test
+    fun keyLossDoesNotRegenerateKeysOrConsumeGuesses() {
+        val store = CredentialEnvelopeStore(context, "testMigration")
+        val keys = SensitiveKeyManager(context, hasher, binding, KEY_PREFS, store)
+        val repo = CredentialRepository(context, hasher, binding, prefsName = CREDENTIAL_PREFS, envelope = store)
+        val password = "whale copper north tree"
+        repo.setMaster(keys, password, CredentialKind.Password)
+        val alias = store.current()!!.binding
+        keys.lock()
+        alias.clear()
+        assertEquals(PinVerifyResult.Unavailable, unlockWithMasterPin(repo, keys, password))
+        assertTrue(repo.failedAttemptLog().isEmpty())
+        assertFalse(alias.hasKey())
+        assertTrue(store.exists())
+    }
+
+    @Test
+    fun atomicCredentialChangeAndRestart() {
+        val store = CredentialEnvelopeStore(context, "testMigration")
+        val keys = SensitiveKeyManager(context, hasher, binding, KEY_PREFS, store)
+        val repo = CredentialRepository(context, hasher, binding, prefsName = CREDENTIAL_PREFS, envelope = store)
+        val pass = "eagle bridge plum rose"
+        repo.setMaster(keys, pass, CredentialKind.Password)
+        val original = keys.requireKey()
+        val next = if (store.current()!!.binding.verifiedHardware()) "48291537" else "another secret passphrase"
+        val kind = if (next.length == 8) CredentialKind.Pin else CredentialKind.Password
+        repo.setMaster(keys, next, kind, pass)
+        keys.lock()
+        val restarted = CredentialEnvelopeStore(context, "testMigration")
+        val coldKeys = SensitiveKeyManager(context, hasher, binding, KEY_PREFS, restarted)
+        val cold = CredentialRepository(context, hasher, binding, prefsName = CREDENTIAL_PREFS, envelope = restarted)
+        assertEquals(kind, cold.credentialKind())
+        assertEquals(PinVerifyResult.Wrong, unlockWithMasterPin(cold, coldKeys, pass))
+        assertEquals(PinVerifyResult.Success, unlockWithMasterPin(cold, coldKeys, next))
+        assertArrayEquals(original, coldKeys.requireKey())
+        assertEquals("Verified", restarted.status())
+    }
+
+    @Test
+    fun migrationPreservesLegacyMasterAndDefersRetirement() {
+        val pass = "existing user password"
+        val original = ByteArray(32).also(SecureRandom()::nextBytes)
+        writeLegacyWrap(pass, original)
+        credentials().saveCredential(pass.toCharArray(), CredentialKind.Password)
+        repeat(2) { launch ->
+            val store = CredentialEnvelopeStore(context, "testMigration")
+            val keys = SensitiveKeyManager(context, hasher, binding, KEY_PREFS, store)
+            val repo = CredentialRepository(context, hasher, binding, prefsName = CREDENTIAL_PREFS, envelope = store)
+            val automatic = com.daykit.BuildConfig.AUTO_MIGRATE
+            assertEquals(automatic, store.offerMasterUnlock())
+            assertFalse(store.offerMasterUnlock())
+            assertEquals(PinVerifyResult.Success, unlockWithMasterPin(repo, keys, pass))
+            assertArrayEquals(original, keys.requireKey())
+            assertEquals(automatic, store.exists())
+            if (automatic && launch == 0) {
+                assertEquals(CredentialEnvelopeStore.PROTECTED, store.migrationStatus.value)
+                keys.lock()
+                assertEquals(PinVerifyResult.Success, unlockWithMasterPin(repo, keys, pass))
+                assertArrayEquals(original, keys.requireKey())
+                assertEquals(CredentialEnvelopeStore.PROTECTED, store.migrationStatus.value)
+            }
+            if (automatic && launch == 1) {
+                assertEquals("Verified", store.migrationStatus.value)
+                assertFalse(CredentialEnvelopeStore(context, "testMigration").offerMasterUnlock())
+            }
+            assertEquals(launch == 0 || !store.exists(), keyPrefs().contains("wrapped_msk"))
+        }
     }
 
     @Test

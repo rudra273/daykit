@@ -87,7 +87,7 @@ internal fun KeyHero(
     onCopy: (label: String, value: String) -> Unit,
     onToggleCode: (code: String, used: Boolean) -> Unit,
 ) {
-    var revealed by rememberSaveable(entry.entryId) { mutableStateOf(false) }
+    var revealed by androidx.compose.runtime.remember(entry.entryId) { mutableStateOf(false) }
     val toggle = { revealed = !revealed }
     when (entry.type) {
         KeyType.Simple -> Unit

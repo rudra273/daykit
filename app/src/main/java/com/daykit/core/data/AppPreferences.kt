@@ -129,6 +129,12 @@ object AppPreferences {
     const val KEY_TOUR_BANNER_DISMISSED = "tour_banner_dismissed_v2"
     const val KEY_DISMISSED_HOME_BANNERS = "dismissed_home_banners_v2"
     const val KEY_USED_TOOL_ROUTES = "used_tool_routes"
+    const val KEY_DEVICE_MANAGER_FOLDER_URI = "device_manager_folder_uri"
+    const val KEY_DEVICE_MANAGER_FOLDER_NAME = "device_manager_folder_name"
+    const val KEY_DNS_CUSTOM_HOSTS = "dns_custom_hosts"
+    const val KEY_EDITOR_RECENT_FILES = "editor_recent_files"
+    const val KEY_EDITOR_FONT_SIZE = "editor_font_size"
+    const val KEY_EDITOR_FONT_FAMILY = "editor_font_family"
 
     /** Existing data was entered in rupees, so INR stays the default rather than the locale's. */
     const val DEFAULT_CURRENCY = "INR"
@@ -331,6 +337,55 @@ object AppPreferences {
         remove(KEY_TOUR_BANNER_DISMISSED)
         remove(KEY_DISMISSED_HOME_BANNERS)
     }
+
+    // ── Device Manager ──
+
+    /** Persisted SAF tree URI for the last scanned folder in Device Manager. */
+    var deviceManagerFolderUri: String?
+        get() = prefs?.getString(KEY_DEVICE_MANAGER_FOLDER_URI, null)?.takeIf { it.isNotBlank() }
+        set(value) = edit {
+            if (value.isNullOrBlank()) remove(KEY_DEVICE_MANAGER_FOLDER_URI)
+            else putString(KEY_DEVICE_MANAGER_FOLDER_URI, value)
+        }
+
+    var deviceManagerFolderName: String?
+        get() = prefs?.getString(KEY_DEVICE_MANAGER_FOLDER_NAME, null)?.takeIf { it.isNotBlank() }
+        set(value) = edit {
+            if (value.isNullOrBlank()) remove(KEY_DEVICE_MANAGER_FOLDER_NAME)
+            else putString(KEY_DEVICE_MANAGER_FOLDER_NAME, value)
+        }
+
+    fun clearDeviceManagerFolder() = edit {
+        remove(KEY_DEVICE_MANAGER_FOLDER_URI)
+        remove(KEY_DEVICE_MANAGER_FOLDER_NAME)
+    }
+
+    // ── DNS Manager ──
+
+    /** JSON-encoded list of user-bookmarked Private DNS hostnames. */
+    var dnsCustomHostsJson: String
+        get() = prefs?.getString(KEY_DNS_CUSTOM_HOSTS, null).orEmpty()
+        set(value) = edit {
+            if (value.isBlank()) remove(KEY_DNS_CUSTOM_HOSTS)
+            else putString(KEY_DNS_CUSTOM_HOSTS, value)
+        }
+
+    // ── Editor ──
+
+    var editorRecentFilesJson: String
+        get() = prefs?.getString(KEY_EDITOR_RECENT_FILES, null).orEmpty()
+        set(value) = edit {
+            if (value.isBlank()) remove(KEY_EDITOR_RECENT_FILES)
+            else putString(KEY_EDITOR_RECENT_FILES, value)
+        }
+
+    var editorFontSizeName: String
+        get() = prefs?.getString(KEY_EDITOR_FONT_SIZE, null).orEmpty()
+        set(value) = edit { putString(KEY_EDITOR_FONT_SIZE, value) }
+
+    var editorFontFamilyName: String
+        get() = prefs?.getString(KEY_EDITOR_FONT_FAMILY, null).orEmpty()
+        set(value) = edit { putString(KEY_EDITOR_FONT_FAMILY, value) }
 
     /**
      * Compose state for [read] that updates whenever one of [keys] changes,

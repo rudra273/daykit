@@ -7,6 +7,9 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface KeyStoreEntryDao {
+    @Query("SELECT EXISTS(SELECT 1 FROM key_store_entries)")
+    suspend fun hasStoredEntries(): Boolean
+
     @Query("SELECT * FROM key_store_entries WHERE deletedAtMillis IS NULL ORDER BY updatedAtMillis DESC")
     fun observeAll(): Flow<List<KeyStoreEntryEntity>>
 

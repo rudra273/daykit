@@ -7,12 +7,12 @@ import androidx.compose.foundation.selection.selectable
 import com.daykit.core.security.HideOverlayWindows
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import android.app.Activity
 import android.accounts.Account
+import com.daykit.core.security.CredentialRepository
 import android.accounts.AccountManager
 import android.content.Intent
 import android.net.Uri
@@ -68,6 +68,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -155,6 +156,9 @@ fun BackupRestoreScreen(
 ) {
     BackHandler { onBack() }
 
+    com.daykit.core.security.SensitiveScreen(container.sensitiveKeyManager)
+    val unlocked by container.sensitiveKeyManager.unlockedFlow.collectAsState()
+    val authorize = com.daykit.feature.settings.ui.rememberSensitiveActions(container)
     val context = LocalContext.current
     val activity = context as FragmentActivity
     val scope = rememberCoroutineScope()
@@ -201,9 +205,6 @@ fun BackupRestoreScreen(
     val includeAppLock by container.secureSettingRepository
         .observeBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_APP_LOCK)
         .collectAsStateWithLifecycle(initialValue = false)
-    val includeEventLight by container.secureSettingRepository
-        .observeBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_EVENT_LIGHT)
-        .collectAsStateWithLifecycle(initialValue = false)
     val includeAppPreferences by container.secureSettingRepository
         .observeBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_APP_PREFERENCES)
         .collectAsStateWithLifecycle(initialValue = false)
@@ -221,7 +222,6 @@ fun BackupRestoreScreen(
         includeVault = includeVault == true,
         includeReminders = includeReminders == true,
         includeAppLock = includeAppLock == true,
-        includeEventLight = includeEventLight == true,
         includeAppPreferences = includeAppPreferences == true,
         includeDayflow = includeDayflow == true,
         includeFocus = includeFocus == true,
@@ -241,7 +241,13 @@ fun BackupRestoreScreen(
     var passwordSheetError by remember { mutableStateOf<String?>(null) }
     var passwordSheetMode by remember { mutableStateOf(if (!passwordSet) "set" else "options") }
     var showRemovePasswordWarning by remember { mutableStateOf(false) }
-    var incompleteRestoreReport by remember { mutableStateOf<DayKitBackupService.ImportReport?>(null) }
+    var preview by remember { mutableStateOf<com.daykit.core.backup.RestorePreview?>(null) }
+    var applying by remember { mutableStateOf(false) }
+    androidx.compose.runtime.DisposableEffect(preview) {
+        val current = preview
+        onDispose { current?.close() }
+    }
+    LaunchedEffect(unlocked) { if (!unlocked) preview = null }
 
     val latestBackup = driveBackups.firstOrNull()
     val effectiveLastBackupMillis = latestBackup?.createdAtMillis ?: driveLastBackupAt?.toLongOrNull()
@@ -288,6 +294,19 @@ fun BackupRestoreScreen(
         showRemovePasswordWarning = false
     }
 
+    var weakBackup by remember { mutableStateOf(false) }
+    LaunchedEffect(unlocked, passwordSet) {
+        if (!unlocked) {
+            clearPasswordDrafts()
+            restorePassword = ""
+            if (activeSheet == BackupSheet.Password) activeSheet = null
+        } else if (passwordSet) {
+            weakBackup = runCatching {
+                container.backupPasswordStore.get()?.let { CredentialRepository.passwordError(it) != null }
+            }.getOrNull() == true
+        }
+    }
+
     fun restartApp() {
         val restartIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
             ?.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -305,13 +324,16 @@ fun BackupRestoreScreen(
             if (accountName.isNullOrBlank()) {
                 showSnackbar("No Google account selected")
             } else {
-                scope.launch {
-                    container.secureSettingRepository.putString(
-                        SecureSettingRepository.KEY_DRIVE_ACCOUNT_EMAIL,
-                        accountName,
-                    )
-                    // Immediately kick off Drive authorization so picking an account connects in one step.
-                    pendingAutoConnectEmail = accountName
+                container.sensitiveKeyManager.runWhenUnlocked {
+                    authorize("Connect backups to $accountName") {
+                        scope.launch {
+                            container.secureSettingRepository.putString(
+                                SecureSettingRepository.KEY_DRIVE_ACCOUNT_EMAIL,
+                                accountName,
+                            )
+                            pendingAutoConnectEmail = accountName
+                        }
+                    }
                 }
             }
         }
@@ -352,6 +374,10 @@ fun BackupRestoreScreen(
                     context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { writer ->
                         writer.write(encryptedBackup)
                     } ?: error("Could not open backup file")
+                    check(context.contentResolver.openInputStream(uri)?.use {
+                        com.daykit.core.backup.BackupLimits.readEnvelope(it)
+                    } == encryptedBackup) { "Could not verify the saved file" }
+                    container.secureSettingRepository.putString("verified_backup_at", System.currentTimeMillis().toString())
                 }
             }.onSuccess {
                 showSnackbar("Local backup saved")
@@ -367,7 +393,7 @@ fun BackupRestoreScreen(
         contract = ActivityResultContracts.CreateDocument(LOCAL_BACKUP_MIME_TYPE),
     ) { uri ->
         if (uri != null) {
-            container.sensitiveKeyManager.runWhenUnlocked { performLocalBackup(uri) }
+            container.sensitiveKeyManager.runWhenUnlocked { authorize("Save encrypted backup to the selected file") { performLocalBackup(uri) } }
         }
     }
 
@@ -466,7 +492,7 @@ fun BackupRestoreScreen(
         }
     }
 
-    fun performDriveBackup(accessToken: String) {
+    fun performDriveBackup(accessToken: String) = authorize("Upload encrypted backup to $selectedDriveAccount") {
         scope.launch {
             val password = runCatching { container.backupPasswordStore.get() }.getOrNull()
             if (password.isNullOrBlank()) {
@@ -486,6 +512,7 @@ fun BackupRestoreScreen(
                         source = DriveBackupSource.Manual,
                     )
                 }
+                container.secureSettingRepository.putString("verified_backup_at", System.currentTimeMillis().toString())
                 upload to encryptedBackup.toByteArray(Charsets.UTF_8).size.toLong()
             }.onSuccess { (upload, fallbackSizeBytes) ->
                 container.secureSettingRepository.putBoolean(SecureSettingRepository.KEY_DRIVE_NEEDS_AUTHORIZATION, false)
@@ -554,78 +581,48 @@ fun BackupRestoreScreen(
         }
     }
 
-    fun restoreDriveBackup(accessToken: String) {
-        val selectedBackup = pendingDriveRestore ?: return
-        if (selectedBackup.payloadVersion > DayKitBackupService.PAYLOAD_VERSION) {
-            restoreError = "Update the app to restore this backup."
-            return
-        }
+    fun verifyBackup(drive: Boolean, read: suspend () -> String) {
+        if (driveBusy || localBusy || applying) return
         if (restorePassword.length < 8) {
             restoreError = "Incorrect password"
             return
         }
-        // A fresh copy per attempt: importEncrypted zeroes the array it is handed,
-        // so the retry after a wrong password must not reuse it.
-        val passwordChars = restorePassword.toCharArray()
+        val password = restorePassword.toCharArray()
+        val version = container.sensitiveKeyManager.unlockGeneration()
+        restorePassword = ""
+        if (drive) driveBusy = true else localBusy = true
+        restoreError = null
         scope.launch {
-            driveBusy = true
-            restoreError = null
-            runCatching {
-                val encryptedBackup = withContext(Dispatchers.IO) {
-                    googleDriveBackupClient.downloadBackup(accessToken, selectedBackup.id)
-                }
-                withContext(Dispatchers.Default) {
-                    container.backupService.importEncrypted(encryptedBackup, passwordChars)
-                }
-            }.onSuccess { report ->
-                restorePassword = ""
-                activeSheet = null
-                if (!report.isCompleteRestore) {
-                    // Show a blocking notice so the user sees which sections were skipped
-                    // before restarting the app.
-                    incompleteRestoreReport = report
-                } else {
-                    restartApp()
-                }
-            }.onFailure { error ->
-                passwordChars.fill('\u0000')
+            try {
+                val encrypted = withContext(Dispatchers.IO) { read() }
+                if (version != container.sensitiveKeyManager.unlockGeneration()) throw SensitiveDataLockedException()
+                val verified = container.restoreCoordinator.verify(encrypted, password)
+                if (activeSheet == (if (drive) BackupSheet.RestorePassword else BackupSheet.LocalRestorePassword) &&
+                    container.sensitiveKeyManager.isUnlocked() && version == container.sensitiveKeyManager.unlockGeneration()) {
+                    pendingLocalRestoreUri = null
+                    activeSheet = null
+                    preview = verified
+                } else verified.close()
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
                 restoreError = restoreErrorMessage(error)
+            } finally {
+                password.fill(0.toChar())
+                if (drive) driveBusy = false else localBusy = false
             }
-            driveBusy = false
         }
+    }
+
+    fun restoreDriveBackup(accessToken: String) {
+        val selected = pendingDriveRestore ?: return
+        verifyBackup(true) { googleDriveBackupClient.downloadBackup(accessToken, selected.id) }
     }
 
     fun restoreLocalBackup() {
         val uri = pendingLocalRestoreUri ?: return
-        if (restorePassword.length < 8) {
-            restoreError = "Incorrect password"
-            return
-        }
-        val passwordChars = restorePassword.toCharArray()
-        scope.launch {
-            localBusy = true
-            restoreError = null
-            runCatching {
-                val encryptedBackup = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use(com.daykit.core.backup.BackupLimits::readEnvelope) ?: error("Could not open backup file")
-                }
-                withContext(Dispatchers.Default) {
-                    container.backupService.importEncrypted(encryptedBackup, passwordChars)
-                }
-            }.onSuccess { report ->
-                restorePassword = ""
-                pendingLocalRestoreUri = null
-                activeSheet = null
-                if (!report.isCompleteRestore) {
-                    incompleteRestoreReport = report
-                } else {
-                    restartApp()
-                }
-            }.onFailure { error ->
-                restoreError = restoreErrorMessage(error)
-            }
-            passwordChars.fill('\u0000')
-            localBusy = false
+        verifyBackup(false) {
+            context.contentResolver.openInputStream(uri)?.use(com.daykit.core.backup.BackupLimits::readEnvelope)
+                ?: throw java.io.IOException()
         }
     }
 
@@ -642,7 +639,14 @@ fun BackupRestoreScreen(
             BackupDriveAuthorizationAction.Refresh -> refreshDriveBackups(accessToken)
             BackupDriveAuthorizationAction.BackupNow -> prepareManualDriveBackup(accessToken)
             BackupDriveAuthorizationAction.BackupNowConfirmed -> performDriveBackup(accessToken)
-            BackupDriveAuthorizationAction.Restore -> restoreDriveBackup(accessToken)
+            BackupDriveAuthorizationAction.Restore -> if (activeSheet != BackupSheet.RestorePassword) {
+                return
+            } else if (restorePassword.isNotEmpty()) {
+                restoreDriveBackup(accessToken)
+            } else {
+                activeSheet = BackupSheet.RestorePassword
+                restoreError = "DayKit locked during authorization. Enter the backup password again."
+            }
         }
     }
 
@@ -728,28 +732,7 @@ fun BackupRestoreScreen(
             }
         },
     )
-    val driveRestorePinGate = rememberPinGatedChange<Unit>(
-        container = container,
-        title = "Confirm backup restore",
-        message = {
-            "Restoring updates data on this device. Enter your master $credentialKindLabel to continue."
-        },
-        apply = {
-            requestDriveAuthorization(BackupDriveAuthorizationAction.Restore)
-        },
-    )
-    val localRestorePinGate = rememberPinGatedChange<Unit>(
-        container = container,
-        title = "Confirm backup restore",
-        message = {
-            "Restoring updates data on this device. Enter your master $credentialKindLabel to continue."
-        },
-        apply = {
-            restoreLocalBackup()
-        },
-    )
-
-    fun setSchedule(schedule: DriveBackupSchedule) {
+    fun setSchedule(schedule: DriveBackupSchedule) = authorize("Change schedule to ${schedule.label}") {
         scope.launch {
             container.secureSettingRepository.putString(SecureSettingRepository.KEY_DRIVE_BACKUP_SCHEDULE, schedule.value)
             activeSheet = null
@@ -779,7 +762,7 @@ fun BackupRestoreScreen(
             AutoBackupNextStep.ReconnectDrive -> {
                 requestDriveAuthorization(BackupDriveAuthorizationAction.Connect)
             }
-            AutoBackupNextStep.EnableAndBackup -> {
+            AutoBackupNextStep.EnableAndBackup -> authorize("Enable ${preferredAutoSchedule.label} backups") {
                 scope.launch {
                     container.secureSettingRepository.putString(
                         SecureSettingRepository.KEY_DRIVE_BACKUP_SCHEDULE,
@@ -845,12 +828,6 @@ fun BackupRestoreScreen(
                         busy = driveBusy,
                         onSelectSchedule = { chosen ->
                             preferredAutoSchedule = chosen
-                            scope.launch {
-                                container.secureSettingRepository.putString(
-                                    SecureSettingRepository.KEY_DRIVE_BACKUP_SCHEDULE,
-                                    chosen.value,
-                                )
-                            }
                         },
                         onStepPassword = {
                             clearPasswordDrafts()
@@ -894,6 +871,10 @@ fun BackupRestoreScreen(
                 )
 
                 SectionHeader(text = "Backup password")
+                if (weakBackup && passwordSet) Text(
+                    "Your existing backup password still works. Upgrade to a longer passphrase to protect future copies.",
+                    modifier = Modifier.padding(horizontal = Spacing.lg),
+                )
                 AppCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValuesZero) {
                     AppListRow(
                         headline = "Backup password",
@@ -930,7 +911,7 @@ fun BackupRestoreScreen(
                 val accents = MaterialTheme.extendedColors.accents
                 SectionHeader(text = "What's included")
                 Text(
-                    "Key Store and Secure Notes (including note images) are always included. Pick which other tools to back up; this applies to both Drive and local backups.",
+                    "All Key Store details, including PINs, wallet phrases and recovery codes, and Secure Notes with images are always included. Pick which other tools to back up; this applies to both Drive and local backups.",
                     color = MaterialTheme.extendedColors.textMuted,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(
@@ -947,12 +928,13 @@ fun BackupRestoreScreen(
                         BackupOption("Habits", Icons.Rounded.TrackChanges, accents.green, includeHabits == true, SecureSettingRepository.KEY_BACKUP_INCLUDE_HABITS),
                         BackupOption("Reminders", Icons.Rounded.NotificationsActive, accents.orange, includeReminders == true, SecureSettingRepository.KEY_BACKUP_INCLUDE_REMINDERS),
                         BackupOption("App Lock selections", Icons.Rounded.Lock, accents.indigo, includeAppLock == true, SecureSettingRepository.KEY_BACKUP_INCLUDE_APP_LOCK),
-                        BackupOption("Event Light", Icons.Rounded.Lightbulb, accents.teal, includeEventLight == true, SecureSettingRepository.KEY_BACKUP_INCLUDE_EVENT_LIGHT),
                         BackupOption("App preferences", Icons.Rounded.Tune, accents.blue, includeAppPreferences == true, SecureSettingRepository.KEY_BACKUP_INCLUDE_APP_PREFERENCES),
                         BackupOption("Vault files", Icons.Rounded.Folder, accents.purple, includeVault == true, SecureSettingRepository.KEY_BACKUP_INCLUDE_VAULT),
                     ),
                     onChange = { key, enabled ->
-                        scope.launch { container.secureSettingRepository.putBoolean(key, enabled) }
+                        authorize("Change the tools included in encrypted backups") {
+                            scope.launch { container.secureSettingRepository.putBoolean(key, enabled) }
+                        }
                     },
                 )
                 Text(
@@ -981,6 +963,7 @@ fun BackupRestoreScreen(
         AppBottomSheet(
             onDismissRequest = {
                 activeSheet = null
+                restorePassword = ""
                 restoreError = null
                 pendingLocalRestoreUri = null
                 clearPasswordDrafts()
@@ -1022,9 +1005,9 @@ fun BackupRestoreScreen(
                         onCancel = { activeSheet = null },
                         onSave = {
                             when {
-                                passwordDraft.length < 8 -> passwordSheetError = "Use at least 8 characters"
+                                CredentialRepository.passwordError(passwordDraft) != null -> passwordSheetError = CredentialRepository.passwordError(passwordDraft)
                                 passwordDraft != passwordConfirmDraft -> passwordSheetError = "Passwords do not match"
-                                else -> scope.launch {
+                                else -> authorize("Save this backup password") { scope.launch {
                                     passwordSheetError = null
                                     runCatching {
                                         if (passwordSheetMode == "change" &&
@@ -1034,6 +1017,7 @@ fun BackupRestoreScreen(
                                             return@runCatching
                                         }
                                         container.backupPasswordStore.set(passwordDraft)
+                                        weakBackup = false
                                         clearPasswordDrafts()
                                         activeSheet = null
                                         if (selectedDriveAccount.isNullOrBlank()) {
@@ -1044,7 +1028,7 @@ fun BackupRestoreScreen(
                                     }.onFailure {
                                         passwordSheetError = "Could not save the password. Unlock and try again."
                                     }
-                                }
+                                } }
                             }
                         },
                         onConfirmRemove = {
@@ -1088,7 +1072,7 @@ fun BackupRestoreScreen(
                             if (restorePassword.length < 8) {
                                 restoreError = "Incorrect password"
                             } else {
-                                driveRestorePinGate.request(Unit, true)
+                                requestDriveAuthorization(BackupDriveAuthorizationAction.Restore)
                             }
                         },
                     )
@@ -1104,7 +1088,7 @@ fun BackupRestoreScreen(
                             if (restorePassword.length < 8) {
                                 restoreError = "Incorrect password"
                             } else {
-                                localRestorePinGate.request(Unit, true)
+                                restoreLocalBackup()
                             }
                         },
                     )
@@ -1125,29 +1109,63 @@ fun BackupRestoreScreen(
         }
     }
 
-    incompleteRestoreReport?.let { report ->
+    preview?.takeIf { unlocked }?.let { verified ->
+        var includeSettings by remember(verified) { mutableStateOf(false) }
+        val added = verified.counts.sumOf { it.added }
+        val optional = verified.counts.filter { it.tool in com.daykit.core.backup.optionalSettings }
         AlertDialog(
-            onDismissRequest = {
-                incompleteRestoreReport = null
-                restartApp()
-            },
-            title = { Text("Backup partially restored") },
+            onDismissRequest = { if (!applying) preview = null },
+            title = { Text(if (applying) "Restoring…" else "Backup verified") },
             text = {
-                Text(
-                    skippedSectionMessage(report) +
-                        "\n\nDayKit will now restart to load your restored data.",
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        incompleteRestoreReport = null
-                        restartApp()
-                    },
-                ) {
-                    Text("Restart DayKit")
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    Text("Trial restore passed. Your data is unchanged. Tap Done to finish without restoring.")
+                    Text("Restore adds missing records only. Existing and recently deleted records stay as they are.")
+                    verified.counts.filterNot { it in optional }.forEach { row ->
+                        Text(toolDisplayName(row.tool) + " · " + row.total + " checked, " + row.added +
+                            " to add, " + (row.total - row.added) + " skipped" +
+                            if (row.images > 0) " (includes " + row.images + " images)" else "")
+                    }
+                    if (verified.counts.any { it.tool == BackupToolKeys.FOCUS && it.added > 0 }) {
+                        Text("Restored Focus limits and blocks can restrict app access.")
+                    }
+                    if (optional.isNotEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.Checkbox(checked = includeSettings,
+                                onCheckedChange = { includeSettings = it }, enabled = !applying)
+                            Text("Replace local settings for " + optional.joinToString { toolDisplayName(it.tool) })
+                        }
+                    }
+                    if (added > 0 || includeSettings) Text("Restore requires confirmation and restarts DayKit.")
                 }
             },
+            confirmButton = {
+                if (added > 0 || includeSettings) TextButton(enabled = !applying, onClick = {
+                    val settings = includeSettings
+                    authorize("Restore $added missing records" + if (settings) " and replace selected settings" else "") {
+                        if (preview === verified && !applying) {
+                            applying = true
+                            scope.launch {
+                                try {
+                                    val refreshed = container.restoreCoordinator.restore(verified, settings)
+                                    if (refreshed) restartApp()
+                                    else showSnackbar("Data restored. Restart DayKit and check reminders and settings.")
+                                } catch (error: Exception) {
+                                    if (error is kotlinx.coroutines.CancellationException) throw error
+                                    showSnackbar(when (error) {
+                                        is com.daykit.core.backup.RestoreChanged -> "Local data changed. Verify again to review the new counts."
+                                        is com.daykit.core.backup.BackupSizeException, is SensitiveDataLockedException -> restoreErrorMessage(error)
+                                        else -> "Restore interrupted. Reopen DayKit and verify again."
+                                    })
+                                } finally {
+                                    applying = false
+                                    preview = null
+                                }
+                            }
+                        }
+                    }
+                }) { Text(if (includeSettings) "Apply restore" else "Restore missing") }
+            },
+            dismissButton = { TextButton(enabled = !applying, onClick = { preview = null }) { Text("Done") } },
         )
     }
 }
@@ -1170,19 +1188,6 @@ private fun toolDisplayName(toolKey: String): String = when (toolKey) {
     else -> toolKey
 }
 
-/**
- * Tells the user exactly which tools did not come back. A restore that silently
- * drops a section is indistinguishable from data loss, so this is never omitted.
- */
-private fun skippedSectionMessage(report: DayKitBackupService.ImportReport): String {
-    val names = report.skipped.joinToString(", ") { toolDisplayName(it.toolKey) }
-    return "Restored, but could not read: $names"
-}
-
-/**
- * A failed restore is usually a wrong password, but not always — a backup from a
- * newer app version carries its own explanation and must not be mislabeled.
- */
 private fun restoreErrorMessage(error: Throwable): String = when (error) {
     is com.daykit.core.backup.BackupSizeException -> error.message.orEmpty()
     is DayKitBackupService.NewerBackupException -> error.message ?: "Update the app to restore this backup."
@@ -1194,8 +1199,8 @@ private fun restoreErrorMessage(error: Throwable): String = when (error) {
     -> "No internet connection"
     is java.io.IOException -> "Could not read backup file or reach Google Drive"
     is org.json.JSONException -> "This file is not a valid DayKit backup"
-    is IllegalArgumentException -> error.message ?: "This backup file could not be read"
-    else -> "Could not restore backup. Check your password and try again."
+    is com.daykit.core.backup.RestoreIncompatible -> "Unsupported backup section. Update DayKit and try again."
+    else -> "Verification failed. Check the password and backup file."
 }
 
 /**
@@ -1204,6 +1209,7 @@ private fun restoreErrorMessage(error: Throwable): String = when (error) {
  * screenshot for support, so it is mapped to something meaningful instead.
  */
 private fun driveErrorReason(error: Throwable): String = when (error) {
+    is com.daykit.core.backup.DriveRequestException -> error.message.orEmpty()
     is com.daykit.core.backup.BackupSizeException -> error.message.orEmpty()
     is java.net.UnknownHostException,
     is java.net.SocketTimeoutException,
@@ -1508,7 +1514,7 @@ private fun AutomaticBackupGuideSheet(
             accent = accents.teal,
             title = "Restoring on a new device",
             body = "Install DayKit, create a master PIN/password, open Backup & Restore, pick the same Google account, " +
-                "tap \"Show all\", and enter your Backup Password to bring your data back.",
+                "tap \"Show all\", choose Verify & restore and enter your backup password. Review the counts and confirm Restore missing.",
         )
         GuideItem(
             icon = Icons.Rounded.WarningAmber,
@@ -1687,7 +1693,7 @@ private fun ManualBackupCard(
                 onClick = onBackup,
             )
             SecondaryButton(
-                text = "Restore",
+                text = "Verify & restore",
                 modifier = Modifier.weight(1f),
                 enabled = !busy,
                 onClick = onRestore,
@@ -1753,6 +1759,15 @@ private fun PasswordSheet(
             color = MaterialTheme.colorScheme.onSurface,
             style = MaterialTheme.typography.titleLarge,
         )
+        if (!passwordSet || mode == "set" || mode == "change") {
+            Text("Use at least 15 characters. Store a separate copy safely. Older backups still require their original password.")
+            SecondaryButton(text = "Generate 24 characters", onClick = {
+                onPasswordChange(com.daykit.feature.keystore.data.PasswordGenerator.generate(
+                    com.daykit.feature.keystore.data.PasswordGeneratorOptions(length = 24)))
+                onConfirmPasswordChange("")
+            })
+            if (password.isNotEmpty()) CredentialRepository.passwordError(password)?.let { Text(it) }
+        }
         if (!passwordSet || mode == "set") {
             BackupPasswordField(password, onPasswordChange, "Password", isError = mismatch || error != null)
             BackupPasswordField(confirmPassword, onConfirmPasswordChange, "Confirm password", isError = mismatch)
@@ -1767,7 +1782,7 @@ private fun PasswordSheet(
             PrimaryButton(
                 text = "Set password",
                 modifier = Modifier.fillMaxWidth(),
-                enabled = password.length >= 8 && password == confirmPassword,
+                enabled = CredentialRepository.passwordError(password) == null && password == confirmPassword,
                 onClick = onSave,
             )
         } else if (mode == "change") {
@@ -1785,7 +1800,7 @@ private fun PasswordSheet(
             PrimaryButton(
                 text = "Save password",
                 modifier = Modifier.fillMaxWidth(),
-                enabled = password.length >= 8 && password == confirmPassword,
+                enabled = CredentialRepository.passwordError(password) == null && password == confirmPassword,
                 onClick = onSave,
             )
         } else {
@@ -1838,7 +1853,7 @@ private fun BackupListSheet(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
-                    AppTextButton(text = "Restore", onClick = { onRestore(backup) })
+                    AppTextButton(text = "Verify & restore", onClick = { onRestore(backup) })
                 }
                 RowDivider(startIndent = 0.dp)
             }
@@ -1871,7 +1886,7 @@ private fun ExistingBackupPrompt(
                 style = MaterialTheme.typography.bodySmall,
             )
         }
-        PrimaryButton(text = "Restore first", modifier = Modifier.fillMaxWidth(), enabled = backup != null, onClick = onRestore)
+        PrimaryButton(text = "Verify first", modifier = Modifier.fillMaxWidth(), enabled = backup != null, onClick = onRestore)
         SecondaryButton(text = "Create new backup", modifier = Modifier.fillMaxWidth(), onClick = onCreateBackup)
         SecondaryButton(text = "Later", modifier = Modifier.fillMaxWidth(), onClick = onLater)
     }
@@ -1888,7 +1903,7 @@ private fun RestorePasswordSheet(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
         Text(
-            "Restore backup",
+            "Verify backup",
             color = MaterialTheme.colorScheme.onSurface,
             style = MaterialTheme.typography.titleLarge,
         )
@@ -1898,7 +1913,7 @@ private fun RestorePasswordSheet(
             style = MaterialTheme.typography.bodyMedium,
         )
         Text(
-            "Restoring replaces the data currently on this device.",
+            "Test the backup in temporary storage. You can review the results before choosing whether to restore.",
             color = MaterialTheme.extendedColors.warning,
             style = MaterialTheme.typography.bodySmall,
         )
@@ -1907,7 +1922,7 @@ private fun RestorePasswordSheet(
             Text(it, color = MaterialTheme.extendedColors.danger, style = MaterialTheme.typography.bodySmall)
         }
         PrimaryButton(
-            text = if (restoring) "Restoring..." else "Restore",
+            text = if (restoring) "Verifying…" else "Verify backup",
             modifier = Modifier.fillMaxWidth(),
             enabled = !restoring && password.length >= 8,
             onClick = onRestore,
@@ -1925,7 +1940,7 @@ private fun LocalRestorePasswordSheet(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
         Text(
-            "Restore local backup",
+            "Verify local backup",
             color = MaterialTheme.colorScheme.onSurface,
             style = MaterialTheme.typography.titleLarge,
         )
@@ -1935,7 +1950,7 @@ private fun LocalRestorePasswordSheet(
             style = MaterialTheme.typography.bodyMedium,
         )
         Text(
-            "Restoring replaces the data currently on this device.",
+            "Test the backup in temporary storage. You can review the results before choosing whether to restore.",
             color = MaterialTheme.extendedColors.warning,
             style = MaterialTheme.typography.bodySmall,
         )
@@ -1944,7 +1959,7 @@ private fun LocalRestorePasswordSheet(
             Text(it, color = MaterialTheme.extendedColors.danger, style = MaterialTheme.typography.bodySmall)
         }
         PrimaryButton(
-            text = if (restoring) "Restoring..." else "Restore",
+            text = if (restoring) "Verifying…" else "Verify backup",
             modifier = Modifier.fillMaxWidth(),
             enabled = !restoring && password.length >= 8,
             onClick = onRestore,

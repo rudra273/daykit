@@ -2,6 +2,8 @@ package com.daykit.feature.imagetool
 
 import com.daykit.feature.imagetool.domain.CropRect
 import com.daykit.feature.imagetool.domain.ImageMath
+import com.daykit.feature.imagetool.domain.ImageMetadataFormatter
+import com.daykit.feature.imagetool.domain.OutputFormat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -51,5 +53,38 @@ class ImageMathTest {
         assertEquals(0.5f, ImageMath.decodeScale(2000, 1000, crop, 500), 0.001f)
         assertEquals(1f, ImageMath.decodeScale(2000, 1000, crop, 4000), 0.001f)
         assertEquals(1f, ImageMath.decodeScale(2000, 1000, crop, null), 0.001f)
+    }
+
+    @Test
+    fun normalizeRotationAndOrientedSize() {
+        assertEquals(0, ImageMath.normalizeRotation(0))
+        assertEquals(90, ImageMath.normalizeRotation(90))
+        assertEquals(270, ImageMath.normalizeRotation(-90))
+        assertEquals(180, ImageMath.normalizeRotation(540))
+
+        assertEquals(2000 to 1000, ImageMath.orientedSize(2000, 1000, 0))
+        assertEquals(1000 to 2000, ImageMath.orientedSize(2000, 1000, 90))
+        assertEquals(2000 to 1000, ImageMath.orientedSize(2000, 1000, 180))
+        assertEquals(1000 to 2000, ImageMath.orientedSize(2000, 1000, 270))
+    }
+
+    @Test
+    fun savingsPercentAndOutputFileName() {
+        assertNull(ImageMath.savingsPercent(0L, 100L))
+        assertEquals(95, ImageMath.savingsPercent(4_000_000L, 200_000L))
+        assertEquals(-25, ImageMath.savingsPercent(1000L, 1250L))
+
+        assertEquals("vacation_1-daykit.webp", ImageMath.outputFileName("vacation 1.jpg", OutputFormat.WEBP))
+        assertEquals("image-daykit.png", ImageMath.outputFileName("...", OutputFormat.PNG))
+    }
+
+    @Test
+    fun metadataFormatterDeduplicatesMakeAndFormatsExifDate() {
+        assertEquals("Google Pixel 9", ImageMetadataFormatter.cameraLabel("Google", "Google Pixel 9"))
+        assertEquals("Samsung SM-S928B", ImageMetadataFormatter.cameraLabel("Samsung", "SM-S928B"))
+        assertNull(ImageMetadataFormatter.cameraLabel("  ", null))
+
+        assertEquals("2026-12-13 10:15", ImageMetadataFormatter.formatExifDate("2026:12:13 10:15:22"))
+        assertNull(ImageMetadataFormatter.formatExifDate(" "))
     }
 }

@@ -86,7 +86,7 @@ class DriveBackupRunner(
         val hasAccount = !settings.getString(SecureSettingRepository.KEY_DRIVE_ACCOUNT_EMAIL).isNullOrBlank()
         // If the user only configured a backup password for local files and has neither
         // selected a Google account nor chosen a Drive schedule, do not attempt Drive auth.
-        if (rawSchedule == null && !hasAccount) return Outcome.NotScheduled
+        if (!hasAccount) return Outcome.NotScheduled
         val schedule = DriveBackupSchedule.fromValue(rawSchedule)
         val intervalMillis = schedule.intervalMillis() ?: return Outcome.NotScheduled
 
@@ -130,7 +130,6 @@ class DriveBackupRunner(
             includeVault = settings.getBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_VAULT) == true,
             includeReminders = settings.getBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_REMINDERS) == true,
             includeAppLock = settings.getBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_APP_LOCK) == true,
-            includeEventLight = settings.getBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_EVENT_LIGHT) == true,
             includeAppPreferences = settings.getBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_APP_PREFERENCES) == true,
             includeDayflow = settings.getBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_DAYFLOW) == true,
             includeFocus = settings.getBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_FOCUS) == true,
@@ -160,6 +159,7 @@ class DriveBackupRunner(
                 // schedule clock would not advance and the next unlock would upload
                 // again, so they must not be lost to cancellation.
                 withContext(NonCancellable) {
+                    settings.putString("verified_backup_at", nowMillis.toString())
                     settings.putBoolean(SecureSettingRepository.KEY_DRIVE_NEEDS_AUTHORIZATION, false)
                     settings.putString(
                         SecureSettingRepository.KEY_DRIVE_LAST_BACKUP_AT,
@@ -191,7 +191,7 @@ class DriveBackupRunner(
                 if (error is SensitiveDataLockedException) {
                     return@fold Outcome.Locked
                 }
-                Log.w(TAG, "Scheduled backup failed", error)
+                Log.w(TAG, "Scheduled backup failed (${error.javaClass.simpleName})")
                 val message = userFacingError(error, fallback = "Automatic backup failed")
                 settings.putString(
                     SecureSettingRepository.KEY_DRIVE_LAST_ERROR,
@@ -231,7 +231,7 @@ class DriveBackupRunner(
         val result = runCatching {
             Tasks.await(Identity.getAuthorizationClient(context).authorize(request), 30, TimeUnit.SECONDS)
         }.getOrElse { error ->
-            Log.w(TAG, "Drive authorization failed", error)
+            Log.w(TAG, "Drive authorization failed (${error.javaClass.simpleName})")
             settings.putBoolean(SecureSettingRepository.KEY_DRIVE_NEEDS_AUTHORIZATION, true)
             settings.putString(
                 SecureSettingRepository.KEY_DRIVE_LAST_ERROR,
@@ -254,9 +254,10 @@ class DriveBackupRunner(
      * success. Deliberately does NOT include [Throwable.message]: for a Drive failure
      * that is the raw API response body, which would put server-echoed request
      * context into durable storage and onto a screen users screenshot for support.
-     * The full error still goes to logcat for debugging.
+     * Only the exception class is logged on scheduled upload failures.
      */
     private fun userFacingError(error: Throwable, fallback: String): String = when (error) {
+        is DriveRequestException -> error.message.orEmpty()
         is BackupSizeException -> error.message.orEmpty()
         is java.net.UnknownHostException,
         is java.net.SocketTimeoutException,

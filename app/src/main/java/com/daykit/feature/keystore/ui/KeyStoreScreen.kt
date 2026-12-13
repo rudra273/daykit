@@ -47,6 +47,11 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -107,8 +112,32 @@ fun KeyStoreScreen(
     onBack: (() -> Unit)?,
     onOpenHowSecure: () -> Unit = {},
 ) {
+    com.daykit.core.security.SensitiveScreen(container.sensitiveKeyManager)
+    val unlocked by container.sensitiveKeyManager.unlockedFlow.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    if (!unlocked || !lifecycle.isAtLeast(Lifecycle.State.STARTED)) return
+
+    val requireUnlock by remember(container) {
+        container.secureSettingRepository.observeKeyStoreLock()
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val generation = container.sensitiveKeyManager.unlockGeneration()
+    // Never save an approval across navigation, process recreation or an app lock.
+    var approved by remember(generation, requireUnlock) { mutableStateOf(false) }
+    if (requireUnlock == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingIndicator() }
+        return
+    }
+    if (requireUnlock == true && !approved) {
+        val authorize = com.daykit.feature.settings.ui.rememberSensitiveActions(container)
+        val requestUnlock = { authorize("Unlock Key Store for this visit") { approved = true } }
+        LaunchedEffect(generation) { requestUnlock() }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            PrimaryButton(text = "Unlock Key Store", onClick = requestUnlock)
+        }
+        return
+    }
     var showSecurityIntro by remember { mutableStateOf(!AppPreferences.keyStoreIntroSeen) }
     val entries by container.keyStoreRepository
         .observeEntries()
@@ -121,7 +150,7 @@ fun KeyStoreScreen(
     val trashedEntries by container.keyStoreRepository
         .observeTrash()
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
     var searchActive by rememberSaveable { mutableStateOf(false) }
     val types = remember { listOf<KeyType?>(null) + KeyType.entries }
     val pagerState = rememberPagerState(pageCount = { types.size })
@@ -129,8 +158,8 @@ fun KeyStoreScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val errors = rememberErrorReporter(snackbarHostState, scope)
 
-    fun copy(label: String, value: String) {
-        SensitiveClipboard.copy(context, label, value)
+    fun copy(entry: KeyStoreEntry, label: String, value: String) {
+        SensitiveClipboard.copy(context, label, value, entry.highRisk)
         scope.launch { snackbarHostState.showSnackbar("$label copied") }
     }
 
@@ -262,7 +291,7 @@ fun KeyStoreScreen(
                                     KeyEntryRow(
                                         entry = entry,
                                         onClick = { actionEntryId = entry.entryId },
-                                        onCopy = entry.quickCopyValue?.let { value -> { copy(entry.name, value) } },
+                                        onCopy = entry.quickCopyValue?.let { value -> { copy(entry, entry.name, value) } },
                                     )
                                     if (index < groupEntries.lastIndex) RowDivider(startIndent = RowDividerIndent)
                                 }
@@ -278,7 +307,7 @@ fun KeyStoreScreen(
         KeyDetailSheet(
             entry = entry,
             onDismiss = { actionEntryId = null },
-            onCopy = ::copy,
+            onCopy = { label, value -> copy(entry, label, value) },
             onToggleCode = { code, used ->
                 errors.launchGuarded("Couldn't update that code.") {
                     container.keyStoreRepository.setRecoveryCodeUsed(entry.entryId, code, used)
@@ -397,14 +426,14 @@ private fun KeyStoreSecurityIntroSheet(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "Zero-knowledge, device-only encryption",
+                        text = "Encrypted locally and in DayKit backups",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.extendedColors.textMuted,
                     )
                 }
             }
             Text(
-                text = "Every password, card, recovery code, and key you save here is encrypted with AES-256-GCM under a master key derived from your PIN/password and bound to this device's secure hardware.",
+                text = "Every password, card, recovery code, and key you save here is encrypted with AES-256-GCM under a master key derived from your PIN/password and protected by your current security settings.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.extendedColors.textMuted,
             )
@@ -419,7 +448,7 @@ private fun KeyStoreSecurityIntroSheet(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "• Copied values stay hidden and auto-clear from clipboard",
+                        text = "• Clipboard clearing depends on Android and your settings",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -633,13 +662,16 @@ private fun KeyDetailSheet(
 }
 
 /** One stored value: its name, the value (masked until the eye is tapped if secret), copy. */
+private val KeyStoreEntry.highRisk: Boolean get() = type in setOf(KeyType.Crypto, KeyType.Recovery, KeyType.Card) ||
+    fields.any { it.kind in setOf(KeyFieldKind.Pin, KeyFieldKind.SeedPhrase, KeyFieldKind.RecoveryCodes) || (it.isCustom && it.kind.isSecret) }
+
 @Composable
 private fun KeyFieldRow(
     field: KeyField,
     onCopy: (label: String, value: String) -> Unit,
 ) {
     val secret = field.kind.isSecret
-    var revealed by rememberSaveable(field.key) { mutableStateOf(false) }
+    var revealed by remember(field.key) { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()

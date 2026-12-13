@@ -11,6 +11,7 @@ class DatabasePassphraseProvider(
     context: Context,
     private val keyStoreCrypto: AndroidKeyStoreCrypto,
 ) {
+    private val contextForDatabase = context.applicationContext
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun getOrCreatePassphrase(): ByteArray {
@@ -30,11 +31,15 @@ class DatabasePassphraseProvider(
             )
         }
 
+        if (encrypted != null || iv != null || contextForDatabase.getDatabasePath("daykit_secure.db").exists()) {
+            throw com.daykit.core.security.KeyUnavailableException("Database credentials are unavailable. Retry before resetting.", null)
+        }
         val passphrase = ByteArray(PASSPHRASE_BYTES).also(SecureRandom()::nextBytes)
         val payload = keyStoreCrypto.encrypt(passphrase, AAD)
-        prefs.edit(commit = true) {
-            putString(KEY_CIPHERTEXT, payload.ciphertext.encodeBase64())
-            putString(KEY_IV, payload.iv.encodeBase64())
+        if (!prefs.edit().putString(KEY_CIPHERTEXT, payload.ciphertext.encodeBase64())
+                .putString(KEY_IV, payload.iv.encodeBase64()).commit()) {
+            passphrase.fill(0)
+            throw com.daykit.core.security.KeyUnavailableException("Secure storage write failed.", null)
         }
         return passphrase
     }

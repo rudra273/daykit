@@ -46,6 +46,7 @@ object Routes {
     const val TOOL_NOTES = "tool/notes"
     const val TOOL_FILEVAULT = "tool/filevault"
     const val TOOL_FOCUS = "tool/focus"
+    const val TOOL_FOCUS_SHORTS = "tool/focus_shorts"
     const val TOOL_FOCUS_TIMER = "tool/focus_timer"
     const val TOOL_DAYFLOW = "tool/dayflow"
     const val TOOL_HABITS = "tool/habits"
@@ -76,7 +77,7 @@ object Routes {
     val ALL_VALID: Set<String> = setOf(
         HOME, TODAY, CUSTOM_TAB, SETTINGS,
         TOOL_APPLOCK, TOOL_KEYSTORE, TOOL_NOTES, TOOL_FILEVAULT,
-        TOOL_FOCUS, TOOL_FOCUS_TIMER, TOOL_DAYFLOW, TOOL_HABITS,
+        TOOL_FOCUS, TOOL_FOCUS_SHORTS, TOOL_FOCUS_TIMER, TOOL_DAYFLOW, TOOL_HABITS,
         TOOL_REMINDERS, TOOL_EXPENSES, TOOL_EDITOR, TOOL_IMAGE,
         TOOL_SCANNER, TOOL_DNS, TOOL_EVENTLIGHT, TOOL_DEVICE_MANAGER,
         TOOL_CANVAS, TOOL_WALLPAPER_STUDIO, TOOL_NOTIFICATIONS,

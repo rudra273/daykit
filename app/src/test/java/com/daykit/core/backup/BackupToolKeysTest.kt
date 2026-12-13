@@ -12,24 +12,23 @@ class BackupToolKeysTest {
         val additions = listOf(
             BackupToolKeys.REMINDERS,
             BackupToolKeys.APP_LOCK,
-            BackupToolKeys.EVENT_LIGHT,
             BackupToolKeys.APP_PREFERENCES,
             BackupToolKeys.DAYFLOW,
             BackupToolKeys.FOCUS,
         )
-        for (mask in 0 until 64) {
-            val flags = (0..5).map { mask and (1 shl it) != 0 }
+        for (mask in 0 until (1 shl additions.size)) {
+            val flags = additions.indices.map { mask and (1 shl it) != 0 }
             val actual = includedBackupToolKeys(
                 includeExpenses = false,
                 includeHabits = false,
                 includeVault = false,
                 includeReminders = flags[0],
                 includeAppLock = flags[1],
-                includeEventLight = flags[2],
-                includeAppPreferences = flags[3],
-                includeDayflow = flags[4],
-                includeFocus = flags[5],
+                includeAppPreferences = flags[2],
+                includeDayflow = flags[3],
+                includeFocus = flags[4],
             )
+            assertFalse(BackupToolKeys.EVENT_LIGHT in actual)
             assertEquals(defaults + additions.filterIndexed { index, _ -> flags[index] }, actual)
         }
         additions.forEach { assertFalse(it in defaults) }

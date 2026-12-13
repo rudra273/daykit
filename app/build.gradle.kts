@@ -33,8 +33,9 @@ android {
         applicationId = "com.daykit"
         minSdk = 31
         targetSdk = 36
-        versionCode = 14
-        versionName = "1.3.0"
+        versionCode = 16
+        versionName = "1.4.0"
+        buildConfigField("boolean", "AUTO_MIGRATE", "true")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -74,12 +75,18 @@ android {
         targetCompatibility = JavaVersion.VERSION_11
     }
     buildFeatures {
+        buildConfig = true
         compose = true
         resValues = true
     }
 }
 
 dependencies {
+    constraints {
+        implementation(libs.guava) {
+            because("Media3 requests an older Guava affected by CVE-2026-102554")
+        }
+    }
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.biometric)
     implementation(libs.androidx.compose.foundation)

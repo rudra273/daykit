@@ -175,9 +175,23 @@ class HomeBannerEngineTest {
         assertEquals(ids.size, ids.toSet().size)
         HomeBannerEngine.catalog.forEach { spec ->
             assertTrue("Unknown route ${spec.route}", spec.route in Routes.ALL_VALID)
+            assertTrue("Unknown targetRoute ${spec.targetRoute}", spec.targetRoute in Routes.ALL_VALID)
         }
         HomeBannerEngine.evergreenCatalog.forEach { card ->
             assertTrue("Unknown route ${card.route}", card.route in Routes.ALL_VALID)
+            val action = card.action
+            if (action is SpotlightAction.OpenRoute) {
+                assertTrue("Unknown action route ${action.route}", action.route in Routes.ALL_VALID)
+            }
         }
+    }
+
+    @Test
+    fun doomscrollingBannersOpenFocusShortsTab() {
+        val featureFocus = HomeBannerEngine.catalog.first { it.id == "feature_focus" }.toCard()
+        val evergreenFocus = HomeBannerEngine.evergreenCatalog.first { it.id == "evergreen_focus" }
+
+        assertEquals(SpotlightAction.OpenRoute(Routes.TOOL_FOCUS_SHORTS), featureFocus.action)
+        assertEquals(SpotlightAction.OpenRoute(Routes.TOOL_FOCUS_SHORTS), evergreenFocus.action)
     }
 }

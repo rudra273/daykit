@@ -5,6 +5,7 @@ import com.daykit.core.backup.BackupLimits
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import kotlinx.coroutines.ensureActive
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
@@ -44,6 +45,7 @@ class VaultFileRepository(
     private val streamingCrypto: VaultStreamingCrypto,
     private val cipher: ValueCipher,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val sessionGeneration: () -> Long = { 0L },
     private val unlockedFlow: Flow<Boolean> = flowOf(true),
 ) {
     private val appContext = context.applicationContext
@@ -75,6 +77,7 @@ class VaultFileRepository(
      */
     suspend fun importFile(uri: Uri): Boolean {
         require(uri.scheme == "content") { "Only content:// URIs can be imported into the File Vault" }
+        require(!uri.authority.isNullOrBlank() && uri.authority?.substringAfterLast('@') != "${appContext.packageName}.fileprovider")
         val meta = resolveSourceMeta(uri)
         val fileId = UUID.randomUUID().toString()
         val blob = VaultStorageSafety.createBlob(vaultDir)
@@ -174,8 +177,20 @@ class VaultFileRepository(
     /** Streams a file's decrypted bytes into [destination], always closing [destination]. */
     suspend fun exportTo(fileId: String, destination: OutputStream): Boolean {
         destination.use { out ->
+            val generation = sessionGeneration()
             val input = openDecryptedStream(fileId) ?: return false
-            input.use { plaintext -> plaintext.copyTo(out) }
+            input.use { plaintext ->
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                try {
+                    while (true) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        val count = plaintext.read(buffer)
+                        if (generation != sessionGeneration()) throw SensitiveDataLockedException()
+                        if (count < 0) break
+                        out.write(buffer, 0, count)
+                    }
+                } finally { buffer.fill(0) }
+            }
         }
         return true
     }
@@ -421,12 +436,15 @@ class VaultFileRepository(
         )
     }
 
-    private fun InputStream.copyToCounting(out: OutputStream): Long {
+    private suspend fun InputStream.copyToCounting(out: OutputStream): Long {
         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
         var total = 0L
         while (true) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (total % (1024 * 1024) < buffer.size) check(vaultDir.usableSpace > 64L * 1024 * 1024)
             val read = read(buffer)
             if (read < 0) break
+            check(total + read <= 4L * 1024 * 1024 * 1024)
             out.write(buffer, 0, read)
             total += read
         }

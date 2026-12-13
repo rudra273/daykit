@@ -231,6 +231,14 @@ fun DayKitNavHost(
                 onMonitorNeeded = onAppLockSelectionChanged,
             )
         }
+        opaqueComposable(Routes.TOOL_FOCUS_SHORTS) {
+            FocusScreen(
+                container = container,
+                onBack = back,
+                onMonitorNeeded = onAppLockSelectionChanged,
+                initialTab = FocusTab.Shorts,
+            )
+        }
         opaqueComposable(Routes.TOOL_FOCUS_TIMER) {
             FocusScreen(
                 container = container,

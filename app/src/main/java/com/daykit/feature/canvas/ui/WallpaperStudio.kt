@@ -144,6 +144,8 @@ import com.daykit.feature.wallpaper.LiquidGlassWallpaperRenderer
 import com.daykit.feature.wallpaper.OrbitalCountries
 import com.daykit.feature.wallpaper.OrbitalHorizonConfig
 import com.daykit.feature.wallpaper.OrbitalHorizonPrefs
+import androidx.compose.foundation.selection.toggleable
+import com.daykit.feature.wallpaper.VelvetEffect
 import com.daykit.feature.wallpaper.ShaderWallpaperConfig
 import com.daykit.feature.wallpaper.ShaderWallpaperPrefs
 import com.daykit.feature.wallpaper.ShaderWallpaperRegistry
@@ -184,6 +186,7 @@ private fun isBackdropTunable(preset: WallpaperPreset?, hasPhoto: Boolean): Bool
     if (preset == null) return hasPhoto
     return preset == WallpaperPreset.LIVE_ORBITAL_HORIZON ||
         preset == WallpaperPreset.LIVE_BLACK_HOLE ||
+        preset == WallpaperPreset.LIVE_VELVET ||
         preset.hasShaderStudio
 }
 
@@ -226,6 +229,7 @@ fun WallpaperStudioScreen(
     }
     var onlyOnFirstPage by remember { mutableStateOf(WeatherPrefs.onlyOnFirstPage(context)) }
     var wallpaperDim by remember { mutableFloatStateOf(WeatherPrefs.wallpaperDim(context)) }
+    var velvetEffects by remember { mutableStateOf(VelvetEffect.load(context)) }
     var blackHoleConfig by remember { mutableStateOf(BlackHolePrefs.load(context)) }
     var orbitalConfig by remember { mutableStateOf(OrbitalHorizonPrefs.load(context)) }
     var shaderConfigs by remember { mutableStateOf(ShaderWallpaperPrefs.loadAll(context)) }
@@ -279,8 +283,9 @@ fun WallpaperStudioScreen(
     val weatherRenderer = remember { WeatherGlassRenderer() }
 
     var liveAnimSeconds by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(selectedPreset, reduceMotion) {
-        if (selectedPreset?.isLive == true && !reduceMotion) {
+    val stillVelvet = selectedPreset == WallpaperPreset.LIVE_VELVET && velvetEffects.isEmpty()
+    LaunchedEffect(selectedPreset, reduceMotion, stillVelvet) {
+        if (selectedPreset?.isLive == true && !reduceMotion && !stillVelvet) {
             var startNanos = 0L
             while (true) {
                 withFrameNanos { frameNanos ->
@@ -289,7 +294,7 @@ fun WallpaperStudioScreen(
                 }
             }
         } else {
-            liveAnimSeconds = 1.8f
+            liveAnimSeconds = if (selectedPreset == WallpaperPreset.LIVE_VELVET) 0f else 1.8f
         }
     }
 
@@ -452,8 +457,17 @@ fun WallpaperStudioScreen(
         ShaderWallpaperPrefs.save(context, preset, next)
     }
 
+    fun updateVelvet(next: Set<VelvetEffect>) {
+        velvetEffects = next
+        VelvetEffect.save(context, next)
+    }
+
     fun resetActiveWallpaperTuning() {
         when {
+            selectedPreset == WallpaperPreset.LIVE_VELVET -> {
+                updateVelvet(VelvetEffect.defaults)
+                showSnack("Velvet effects reset")
+            }
             selectedPreset == WallpaperPreset.LIVE_ORBITAL_HORIZON -> {
                 orbitalConfig = OrbitalHorizonPrefs.reset(context)
                 activeOrbitalParam = OrbitalTuneParam.TIME
@@ -529,6 +543,7 @@ fun WallpaperStudioScreen(
                     previewBlurBitmap = previewBlurBitmap,
                     wallpaperDim = wallpaperDim,
                     liveAnimSeconds = liveAnimSeconds,
+                    velvetEffects = velvetEffects,
                     blackHoleConfig = blackHoleConfig,
                     orbitalConfig = orbitalConfig,
                     shaderConfigs = shaderConfigs,
@@ -616,6 +631,7 @@ fun WallpaperStudioScreen(
                         previewBlurBitmap = previewBlurBitmap,
                         wallpaperDim = wallpaperDim,
                         liveAnimSeconds = liveAnimSeconds,
+                        velvetEffects = velvetEffects,
                         blackHoleConfig = blackHoleConfig,
                         orbitalConfig = orbitalConfig,
                         shaderConfigs = shaderConfigs,
@@ -724,6 +740,8 @@ fun WallpaperStudioScreen(
                                                     orbitalConfig = orbitalConfig,
                                                     activeOrbitalParam = activeOrbitalParam,
                                                     blackHoleConfig = blackHoleConfig,
+                                                    velvetEffects = velvetEffects,
+                                                    onUpdateVelvet = ::updateVelvet,
                                                     activeBhParam = activeBhParam,
                                                     shaderConfigs = shaderConfigs,
                                                     activeShaderParamIdx = activeShaderParamIdx,
@@ -1031,6 +1049,7 @@ private fun InteractiveWallpaperStage(
     previewBlurBitmap: Bitmap?,
     wallpaperDim: Float,
     liveAnimSeconds: Float,
+    velvetEffects: Set<VelvetEffect>,
     blackHoleConfig: BlackHoleConfig,
     orbitalConfig: OrbitalHorizonConfig,
     shaderConfigs: Map<WallpaperPreset, ShaderWallpaperConfig>,
@@ -1096,6 +1115,7 @@ private fun InteractiveWallpaperStage(
                         width = size.width,
                         height = size.height,
                         timeSeconds = liveAnimSeconds,
+                        velvetEffects = velvetEffects,
                         blackHoleConfig = blackHoleConfig,
                         orbitalConfig = orbitalConfig,
                         shaderConfig = shaderConfigs[activeLivePreset],
@@ -1754,6 +1774,8 @@ private fun StudioBackdropQuickStrip(
 
 @Composable
 private fun StudioTunePanel(
+    velvetEffects: Set<VelvetEffect>,
+    onUpdateVelvet: (Set<VelvetEffect>) -> Unit,
     selectedPreset: WallpaperPreset?,
     hasWallpaperPhoto: Boolean,
     wallpaperDim: Float,
@@ -1779,6 +1801,27 @@ private fun StudioTunePanel(
     onSwitchToWidgets: () -> Unit,
 ) {
     when {
+        selectedPreset == WallpaperPreset.LIVE_VELVET -> {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                VelvetEffect.entries.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        pair.forEach { effect ->
+                            val enabled = effect in velvetEffects
+                            Row(
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                    .toggleable(enabled, role = Role.Switch) { checked ->
+                                        onUpdateVelvet(if (checked) velvetEffects + effect else velvetEffects - effect)
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(effect.label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                                AppSwitch(checked = enabled, onCheckedChange = null)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         selectedPreset == WallpaperPreset.LIVE_ORBITAL_HORIZON -> {
             OrbitalHorizonControlsPanel(
                 config = orbitalConfig,

@@ -67,7 +67,7 @@ fun PrivacyPolicyScreen(
             PolicySection(
                 title = "Data Stored On The Device",
                 body = listOf(
-                    "Master credential: DayKit is unlocked with a numeric PIN or an alphanumeric password chosen by the user. The app stores only a salted, hardware-bound hash for verifying it. The original PIN or password is not stored.",
+                    "Master credential: DayKit is unlocked with a numeric PIN or an alphanumeric password chosen by the user. The app stores a salted verifier and wrapped key. Hardware protection depends on the device and migration status. The original PIN or password is not stored.",
                     "Key Store: saved key names, labels, and values are stored in the encrypted local database.",
                     "Secure Notes: note titles, content, attached images, labels, and timestamps are stored in the encrypted local database.",
                     "Dayflow: daily plans, journal entries, moods, Pomodoro sessions, and optional wellness or life-event logs (such as hydration, sleep, weight, blood pressure, medication, or cycle tracking) are stored locally in the encrypted database.",
@@ -82,7 +82,7 @@ fun PrivacyPolicyScreen(
                 title = "Backup And Google Drive",
                 body = listOf(
                     "Backups are encrypted on the device before they are saved or uploaded. The backup password is used to derive the backup encryption key, and backup content is encrypted before it leaves the device.",
-                    "Key Store and Secure Notes (including note images) are always included in encrypted backup files. Dayflow, Focus, Expenses, Habits, Reminders, App Lock selections, Event Light settings, app preferences, and File Vault are optional toggles—all off by default in Backup & Restore—so you control exactly what is backed up.",
+                    "Key Store and Secure Notes (including note images) are always included in encrypted backup files. Dayflow, Focus, Expenses, Habits, Reminders, App Lock selections, app preferences, and File Vault are optional toggles—all off by default in Backup & Restore—so you control exactly what is backed up.",
                     "Restoring a backup requires both your DayKit master PIN or password and the backup decryption password, because restoring merges or updates data on the device.",
                     "DNS choices, step-counter history, weather cache, and editor files are not included. App Lock backups contain selections, not the master PIN or Android permission grants. Restoring preferences does not enable backup options or connect a Google account.",
                     "When Google Drive backup is enabled, DayKit requests access to create and manage its own backup files in the user's Google Drive. The app uploads encrypted backup files; it does not upload plaintext Key Store values, notes, Dayflow logs, expenses, or habits.",
@@ -140,7 +140,7 @@ fun PrivacyPolicyScreen(
             PolicySection(
                 title = "User Choices",
                 body = listOf(
-                    "Users can choose whether to enable the optional DayKit Short Video Blocker accessibility service, Usage Access, Overlay permission, Physical Activity Recognition, Approximate Location for weather, notifications, exact alarms, Google Drive backup, automatic backup, and optional backup toggles for Dayflow, Focus, Expenses, Habits, Reminders, File Vault, App Lock selections, Event Light settings, and app preferences.",
+                    "Users can choose whether to enable the optional DayKit Short Video Blocker accessibility service, Usage Access, Overlay permission, Physical Activity Recognition, Approximate Location for weather, notifications, exact alarms, Google Drive backup, automatic backup, and optional backup toggles for Dayflow, Focus, Expenses, Habits, Reminders, File Vault, App Lock selections, and app preferences.",
                     "Users can use local encrypted backup without Google Drive by creating a local backup file.",
                     "Users can stop future Drive backups by turning automatic backup off or removing the backup password.",
                 ),

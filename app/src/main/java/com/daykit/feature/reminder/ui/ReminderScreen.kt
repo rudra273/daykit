@@ -26,14 +26,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDefaults
 import androidx.compose.material3.DatePickerDialog
@@ -279,12 +283,29 @@ private fun ReminderContent(
     }
 
     val now = System.currentTimeMillis()
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var statusFilter by rememberSaveable { mutableStateOf(ReminderStatusFilter.All) }
+
+    val showFilterControls = reminders.size >= 5 || searchQuery.isNotBlank() || statusFilter != ReminderStatusFilter.All
+    val filteredReminders = remember(reminders, searchQuery, statusFilter) {
+        val q = searchQuery.trim()
+        reminders.filter { r ->
+            val matchesQuery = q.isEmpty() || r.title.contains(q, ignoreCase = true)
+            val matchesStatus = when (statusFilter) {
+                ReminderStatusFilter.All -> true
+                ReminderStatusFilter.Active -> !r.completed
+                ReminderStatusFilter.Completed -> r.completed
+            }
+            matchesQuery && matchesStatus
+        }
+    }
+
     val effectiveMillis: (Reminder) -> Long = {
         it.pendingOccurrenceMillis ?: it.snoozedUntilMillis ?: it.scheduledAtMillis
     }
-    val active = reminders.filter { !it.completed && !it.paused }.sortedBy(effectiveMillis)
-    val paused = reminders.filter { !it.completed && it.paused }.sortedBy(effectiveMillis)
-    val completed = reminders.filter { it.completed }.sortedByDescending { it.scheduledAtMillis }
+    val active = filteredReminders.filter { !it.completed && !it.paused }.sortedBy(effectiveMillis)
+    val paused = filteredReminders.filter { !it.completed && it.paused }.sortedBy(effectiveMillis)
+    val completed = filteredReminders.filter { it.completed }.sortedByDescending { it.scheduledAtMillis }
     val startOfTomorrow = LocalDate.now().plusDays(1)
         .atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
 
@@ -300,6 +321,63 @@ private fun ReminderContent(
         ),
         verticalArrangement = Arrangement.spacedBy(Spacing.md),
     ) {
+        if (showFilterControls) {
+            item(key = "reminder-search-filter") {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    AppTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = "Search reminders…",
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.extendedColors.textMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        trailingIcon = if (searchQuery.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Clear search",
+                                        tint = MaterialTheme.extendedColors.textMuted,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    ) {
+                        ReminderStatusFilter.entries.forEach { filter ->
+                            FilterChipButton(
+                                text = filter.label,
+                                selected = statusFilter == filter,
+                                onClick = { statusFilter = filter },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (filteredReminders.isEmpty()) {
+            item(key = "reminder-no-matches") {
+                EmptyState(
+                    icon = Icons.Rounded.Search,
+                    title = "No matching reminders",
+                    description = "Try a different search term or filter.",
+                    modifier = Modifier.padding(top = Spacing.lg),
+                )
+            }
+        }
         section("Overdue", overdue, accentDanger = true, first = true, onComplete, onLongPress)
         section("Today", today, accentDanger = false, first = overdue.isEmpty(), onComplete, onLongPress)
         section(
@@ -384,48 +462,6 @@ private fun SectionHeaderRow(
     }
 }
 
-@Composable
-private fun UpNextCard(reminder: Reminder, onComplete: () -> Unit) {
-    AppCard {
-        Text(
-            text = "Up next",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.extendedColors.textMuted,
-        )
-        Spacer(Modifier.height(Spacing.sm))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            AccentIconTile(
-                icon = Icons.Rounded.NotificationsActive,
-                accent = MaterialTheme.extendedColors.accents.orange,
-                size = 44.dp,
-                iconSize = 24.dp,
-            )
-            Spacer(Modifier.size(Spacing.md))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = reminder.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = relativeText(reminder.scheduledAtMillis),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.extendedColors.textMuted,
-                )
-            }
-        }
-        Spacer(Modifier.height(Spacing.md))
-        PrimaryButton(
-            text = "Mark complete",
-            modifier = Modifier.fillMaxWidth(),
-            leadingIcon = { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp)) },
-            onClick = onComplete,
-        )
-    }
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ReminderRow(
@@ -435,7 +471,7 @@ private fun ReminderRow(
     onLongPress: () -> Unit,
 ) {
     AppCard(
-        modifier = Modifier.combinedClickable(onClick = {}, onLongClick = onLongPress),
+        modifier = Modifier.combinedClickable(onClick = onLongPress, onLongClick = onLongPress),
         contentPadding = PaddingValues(Spacing.md),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -618,6 +654,24 @@ private fun ReminderFormSheet(
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.extendedColors.textMuted,
             )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+            ) {
+                QuickReminderPreset.entries.forEach { preset ->
+                    FilterChipButton(
+                        text = preset.label,
+                        selected = false,
+                        onClick = {
+                            val target = computeQuickReminderTime(LocalDateTime.now(), preset)
+                            date = target.toLocalDate()
+                            time = target.toLocalTime()
+                        },
+                    )
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                 SecondaryButton(
                     text = date.format(DateTimeFormatter.ofPattern("dd MMM yyyy")),
@@ -884,4 +938,32 @@ private fun ReminderFrequency.intervalUnit(): String = when (this) {
     ReminderFrequency.WEEKLY -> "weeks"
     ReminderFrequency.MONTHLY -> "months"
     ReminderFrequency.YEARLY -> "years"
+}
+
+private enum class ReminderStatusFilter(val label: String) {
+    All("All"),
+    Active("Active"),
+    Completed("Completed"),
+}
+
+internal enum class QuickReminderPreset(val label: String) {
+    In15Min("+15m"),
+    In1Hour("+1h"),
+    Tonight8Pm("Tonight 8 PM"),
+    Tomorrow9Am("Tomorrow 9 AM"),
+}
+
+internal fun computeQuickReminderTime(now: LocalDateTime, preset: QuickReminderPreset): LocalDateTime {
+    val cleanNow = now.withSecond(0).withNano(0)
+    return when (preset) {
+        QuickReminderPreset.In15Min -> cleanNow.plusMinutes(15)
+        QuickReminderPreset.In1Hour -> cleanNow.plusHours(1)
+        QuickReminderPreset.Tonight8Pm -> {
+            val tonight = LocalDateTime.of(cleanNow.toLocalDate(), LocalTime.of(20, 0))
+            if (tonight.isAfter(cleanNow)) tonight else tonight.plusDays(1)
+        }
+        QuickReminderPreset.Tomorrow9Am -> {
+            LocalDateTime.of(cleanNow.toLocalDate().plusDays(1), LocalTime.of(9, 0))
+        }
+    }
 }

@@ -70,11 +70,11 @@ class BiometricUnlockManager(context: Context) {
             val ciphertext = cipher.doFinal(msk)
             // One commit switches wrapped key, IV and alias together; until it lands
             // the previous enrollment stays usable.
-            prefs.edit(commit = true) {
-                putString(KEY_WRAPPED_MSK, ciphertext.encodeBase64())
-                putString(KEY_WRAPPED_IV, cipher.iv.encodeBase64())
-                putString(KEY_ACTIVE_ALIAS, alias)
-            }
+            check(prefs.edit()
+                .putString(KEY_WRAPPED_MSK, ciphertext.encodeBase64())
+                .putString(KEY_WRAPPED_IV, cipher.iv.encodeBase64())
+                .putString(KEY_ACTIVE_ALIAS, alias)
+                .commit())
             pendingAlias = null
             deleteAliasesExcept(alias)
         } catch (error: Exception) {

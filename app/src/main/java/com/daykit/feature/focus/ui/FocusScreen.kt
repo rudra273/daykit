@@ -1262,7 +1262,7 @@ private fun AppLimitRow(
                         text = when {
                             isExceeded -> "Locked till midnight"
                             !limit.enabled -> "Paused"
-                            else -> "${FocusUsageTracker.formatUsage((limitMillis - usageMillis).coerceAtLeast(0L))} left"
+                            else -> "${FocusUsageTracker.formatRemaining((limitMillis - usageMillis).coerceAtLeast(0L))} left"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
@@ -1275,8 +1275,12 @@ private fun AppLimitRow(
                 }
                 Spacer(Modifier.height(6.dp))
                 FocusBudgetBar(
-                    progress = if (limit.enabled) progress else 0f,
-                    color = if (isExceeded) danger else accent,
+                    progress = progress,
+                    color = when {
+                        isExceeded -> danger
+                        !limit.enabled -> muted.copy(alpha = 0.5f)
+                        else -> accent
+                    },
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(

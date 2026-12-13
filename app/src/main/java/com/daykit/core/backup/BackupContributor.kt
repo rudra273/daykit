@@ -34,7 +34,7 @@ object BackupToolKeys {
  * Secure Notes (with note images) are always included — they are the encrypted
  * vault data a user is least able to reconstruct, and guarantee a backup is
  * never empty. All other tools (Dayflow, Focus, Expenses, Habits, Reminders,
- * App Lock selections, Event Light, App preferences, and Vault files) are
+ * App Lock selections, App preferences, and Vault files) are
  * explicit opt-in toggles controlled by the user in Backup & Restore.
  */
 fun includedBackupToolKeys(
@@ -43,7 +43,6 @@ fun includedBackupToolKeys(
     includeVault: Boolean,
     includeReminders: Boolean = false,
     includeAppLock: Boolean = false,
-    includeEventLight: Boolean = false,
     includeAppPreferences: Boolean = false,
     includeDayflow: Boolean = false,
     includeFocus: Boolean = false,
@@ -57,6 +56,5 @@ fun includedBackupToolKeys(
     if (includeHabits) add(BackupToolKeys.HABITS)
     if (includeReminders) add(BackupToolKeys.REMINDERS)
     if (includeAppLock) add(BackupToolKeys.APP_LOCK)
-    if (includeEventLight) add(BackupToolKeys.EVENT_LIGHT)
     if (includeAppPreferences) add(BackupToolKeys.APP_PREFERENCES)
 }

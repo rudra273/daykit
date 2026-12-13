@@ -52,6 +52,7 @@ import com.daykit.core.designsystem.components.RowDivider
 import com.daykit.core.designsystem.components.SecondaryButton
 import com.daykit.core.designsystem.components.SectionHeader
 import com.daykit.core.designsystem.extendedColors
+import com.daykit.core.security.CredentialEnvelopeStore
 import com.daykit.core.security.CredentialKind
 import com.daykit.core.security.LockGracePeriod
 import kotlinx.coroutines.flow.catch
@@ -66,7 +67,15 @@ fun HowSecureScreen(
     val accents = MaterialTheme.extendedColors.accents
     val credentialKind = remember { container.credentialRepository.credentialKind() }
     val pinLength = remember { container.credentialRepository.pinLength() }
-    val hardwareBound = remember { container.credentialRepository.isHardwareBound() }
+    val migration by container.envelopes.migrationStatus.collectAsStateWithLifecycle()
+    val protection = remember(migration) {
+        if (!container.envelopes.exists() && !container.sensitiveKeyManager.legacyBound()) "Legacy"
+        else container.credentialRepository.protection()
+    }
+    val hardwareBound = protection == "StrongBox" || protection == "TEE"
+    val verifiedAt by remember(container) {
+        container.secureSettingRepository.observeString("verified_backup_at").catch { emit(null) }
+    }.collectAsStateWithLifecycle(initialValue = null)
 
     val screenshotProtection by remember(container) {
         container.secureSettingRepository
@@ -104,7 +113,7 @@ fun HowSecureScreen(
                     Spacer(Modifier.width(Spacing.md))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            text = "Local-first, zero-knowledge",
+                            text = "Encrypted on this device",
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -119,7 +128,7 @@ fun HowSecureScreen(
                 Text(
                     text = "DayKit has no cloud servers, no accounts, and no trackers. Your Key Store, " +
                         "Secure Notes, and File Vault are encrypted directly on your phone using proven, " +
-                        "industry-standard cryptography tied to your master key and device hardware.",
+                        "authenticated encryption tied to your master credential.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.extendedColors.textMuted,
                 )
@@ -133,27 +142,44 @@ fun HowSecureScreen(
                 PostureRow(
                     title = "Master credential",
                     detail = if (isPassword) {
-                        "Alphanumeric password — strongest protection"
+                        "Master password"
                     } else {
                         "$pinLength-digit PIN — switch to a password in Security for max strength"
                     },
-                    pillText = if (isPassword) "Strong" else "Good",
+                    pillText = if (isPassword) "Password" else "PIN",
                     ok = isPassword || pinLength >= 6,
                 )
                 RowDivider(startIndent = Spacing.lg)
                 PostureRow(
                     title = "Hardware key binding",
                     detail = if (hardwareBound) {
-                        "Bound to Android Keystore (StrongBox / TEE) — blocks offline cracking"
+                        "Verified Android Keystore protection · $protection"
                     } else {
-                        "Protected by Argon2id key stretching on this device"
+                        "Hardware protection unverified. Use a long master password."
                     },
-                    pillText = if (hardwareBound) "Active" else "Argon2id",
+                    pillText = protection,
                     ok = hardwareBound,
                 )
                 RowDivider(startIndent = Spacing.lg)
                 PostureRow(
-                    title = "Screenshot protection",
+                    title = "Credential migration",
+                    detail = migration,
+                    pillText = when (migration) {
+                        "Verified" -> "Verified"
+                        CredentialEnvelopeStore.PROTECTED -> "Protected"
+                        else -> "Pending"
+                    },
+                    ok = migration == "Verified",
+                )
+                RowDivider(startIndent = Spacing.lg)
+                PostureRow(
+                    title = "Sensitive screens",
+                    detail = "Capture blocked and immediate background lock for Key Store, File Vault and Secure Notes",
+                    pillText = "On", ok = true,
+                )
+                RowDivider(startIndent = Spacing.lg)
+                PostureRow(
+                    title = "General screenshot protection",
                     detail = if (screenshotsBlocked) {
                         "FLAG_SECURE blocks screenshots and screen recording"
                     } else {
@@ -173,12 +199,12 @@ fun HowSecureScreen(
                 PostureRow(
                     title = "Encrypted backup",
                     detail = if (backupPasswordSet) {
-                        "Backup password is set for zero-knowledge recovery"
+                        "${verifiedAt?.toLongOrNull()?.let { "Last verified export · " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it)) } ?: "Password set. No verified export yet."}"
                     } else {
                         "Not set up yet — losing your phone or forgetting your key means data loss"
                     },
-                    pillText = if (backupPasswordSet) "Ready" else "Not set",
-                    ok = backupPasswordSet,
+                    pillText = if (backupPasswordSet) "Set" else "Not set",
+                    ok = backupPasswordSet && verifiedAt != null,
                 )
             }
         }
@@ -198,14 +224,14 @@ fun HowSecureScreen(
                     icon = Icons.Rounded.PhonelinkLock,
                     accent = accents.blue,
                     title = "Argon2id + Hardware Binding",
-                    body = "Your master PIN or password is stretched with Argon2id (64 MiB memory, 3 iterations) and mixed with a non-exportable Android Keystore HMAC key (StrongBox / TEE), preventing offline GPU brute-forcing.",
+                    body = "Argon2id uses 64 MiB and three iterations. New credentials also use an Android Keystore key. See the verified security level above.",
                 )
                 RowDivider()
                 SecurityFeatureRow(
                     icon = Icons.Rounded.Memory,
                     accent = accents.teal,
                     title = "Memory-only Master Sensitive Key",
-                    body = "A random 256-bit Master Sensitive Key (MSK) protects your vault. It only lives in RAM while unlocked and is immediately zeroed when the screen turns off or Auto-Lock triggers.",
+                    body = "A random 256-bit key protects your vault. DayKit clears its cached key on lock. Operations already running may briefly hold copies.",
                 )
                 RowDivider()
                 SecurityFeatureRow(
@@ -233,14 +259,14 @@ fun HowSecureScreen(
                     icon = Icons.Rounded.CloudDone,
                     accent = accents.blue,
                     title = "Zero-knowledge encrypted backups",
-                    body = "Backups are encrypted on your device with Argon2id + AES-256-GCM using your separate backup password before saving or uploading. Google Drive access is restricted to DayKit's own folder (drive.file).",
+                    body = "Backups are encrypted on your device with Argon2id + AES-256-GCM using your separate backup password before saving or uploading. DayKit uses the drive.file permission for files it creates or you explicitly share with it.",
                 )
                 RowDivider()
                 SecurityFeatureRow(
                     icon = Icons.Rounded.VisibilityOff,
                     accent = accents.orange,
                     title = "Active attack defenses",
-                    body = "Includes escalating wrong-PIN lockouts (up to 30 min using a tamper-resistant boot clock), failed attempt log, overlay-hijack blocking, screenshot blocking, and auto-clearing sensitive clipboard.",
+                    body = "Includes escalating wrong-PIN lockouts (up to 30 min using a tamper-resistant boot clock), failed attempt log, overlay-hijack blocking, screenshot blocking, and best-effort clipboard clearing.",
                 )
             }
         }
@@ -255,12 +281,12 @@ fun HowSecureScreen(
                     Spacer(Modifier.width(Spacing.md))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                         Text(
-                            text = "No backdoor. No recovery.",
+                            text = "If you forget your master credential",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "Because DayKit is truly zero-knowledge, your master PIN or password is never stored anywhere and never sent to any server. If you forget it, nobody — not even the DayKit developer — can unlock or recover your vault.",
+                            text = "DayKit cannot retrieve your PIN or password. If biometric unlock still works, use it to make and verify an encrypted backup before resetting.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.extendedColors.textMuted,
                         )
@@ -358,7 +384,7 @@ fun HowSecureScreen(
                     icon = Icons.Rounded.Key,
                     accent = accents.indigo,
                     title = "Pick strong, separate secrets",
-                    body = "Use a mixed alphanumeric Master Password (or an unpredictable 8–12 digit PIN) and a separate 12+ character Backup Password. Write your backup password on paper in a safe physical place.",
+                    body = "Use a long master passphrase or an unpredictable PIN. Eight digits are recommended. Use a separate backup passphrase of at least 15 characters. Write your backup password on paper in a safe physical place.",
                 )
                 RowDivider()
                 SecurityFeatureRow(

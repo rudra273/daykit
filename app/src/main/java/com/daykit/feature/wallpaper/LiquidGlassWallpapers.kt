@@ -46,6 +46,14 @@ enum class WallpaperPreset(
         isDark = true,
         isFeatured = true,
     ),
+    LIVE_VELVET(
+        id = "live_velvet",
+        title = "Velvet",
+        subtitle = "Live · Anime",
+        isLive = true,
+        isDark = true,
+        isFeatured = true,
+    ),
     LIVE_FLUTED_PRISM(
         id = "live_fluted_prism",
         title = "Fluted Prism",
@@ -191,9 +199,14 @@ object LiquidGlassWallpaperRenderer {
         weatherIntensity: Float = 0.58f,
         weatherWind: Float = 0.25f,
         isNight: Boolean = false,
+        velvetEffects: Set<VelvetEffect> = VelvetEffect.defaults,
     ) {
         if (width <= 0f || height <= 0f) return
         when (preset) {
+            WallpaperPreset.LIVE_VELVET -> VelvetWallpaper.draw(
+                requireNotNull(context), canvas, width, height, timeSeconds,
+                velvetEffects, thumbnail = width <= 240f && height <= 360f,
+            )
             WallpaperPreset.LIVE_ORBITAL_HORIZON -> OrbitalHorizonRenderer.draw(
                 canvas = canvas,
                 width = width,
@@ -258,6 +271,7 @@ object LiquidGlassWallpaperRenderer {
         weatherIntensity: Float = 0.58f,
         weatherWind: Float = 0.25f,
         isNight: Boolean = false,
+        velvetEffects: Set<VelvetEffect> = VelvetEffect.defaults,
     ): Bitmap {
         val safeW = width.coerceAtLeast(1)
         val safeH = height.coerceAtLeast(1)
@@ -282,6 +296,7 @@ object LiquidGlassWallpaperRenderer {
             weatherIntensity = weatherIntensity,
             weatherWind = weatherWind,
             isNight = isNight,
+            velvetEffects = velvetEffects,
         )
         return bmp
     }

@@ -1,6 +1,7 @@
 package com.daykit.feature.canvas.ui
 
 import android.app.WallpaperManager
+import androidx.compose.foundation.lazy.LazyRow
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -258,7 +259,7 @@ internal fun rememberProgressiveWallpaperThumbs(
                     preset = preset,
                     width = 220,
                     height = 340,
-                    timeSeconds = 1.8f,
+                    timeSeconds = if (preset == WallpaperPreset.LIVE_VELVET) 0f else 1.8f,
                     blackHoleConfig = blackHoleConfig.copy(size = 1.15f, offsetY = 0f),
                     orbitalConfig = heroOrbital,
                     shaderConfig = thumbShaderCfg,
@@ -421,25 +422,31 @@ fun WallpaperGallerySection(
             )
         }
 
-        // 2. Featured Astrophysics Flagships
+        // 2. Featured live wallpapers
         item(key = "header-featured") {
             GallerySectionHeader(
                 title = "Featured",
-                subtitle = "Real-time astrophysics flagships",
+                subtitle = "Earth, space and animated portraits",
                 count = featuredPresets.size,
             )
         }
         item(key = "grid-featured") {
-            WallpaperPortraitPairRow(
-                presets = featuredPresets,
-                selectedPreset = selectedPreset,
-                thumbs = thumbs,
-                shaderConfigs = shaderConfigs,
-                blackHoleConfig = blackHoleConfig,
-                orbitalConfig = orbitalConfig,
-                aspectRatio = 0.68f,
-                onSelect = ::openPresetInStudio,
-            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
+                items(featuredPresets.size, key = { featuredPresets[it].id }) { index ->
+                    val preset = featuredPresets[index]
+                    WallpaperPortraitCard(
+                        preset = preset,
+                        thumb = thumbs[preset],
+                        isSelected = selectedPreset == preset,
+                        shaderConfig = shaderConfigs[preset],
+                        blackHoleConfig = blackHoleConfig,
+                        orbitalConfig = orbitalConfig,
+                        aspectRatio = 0.68f,
+                        onClick = { openPresetInStudio(preset) },
+                        modifier = Modifier.fillParentMaxWidth(0.43f),
+                    )
+                }
+            }
         }
 
         // 3. GPU Live Shaders (8 AGSL shaders in 2-column portrait rows)
