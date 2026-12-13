@@ -7,6 +7,9 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface SecureNoteDao {
+    @Query("SELECT EXISTS(SELECT 1 FROM secure_notes)")
+    suspend fun hasStoredNotes(): Boolean
+
     @Query("SELECT * FROM secure_notes WHERE deletedAtMillis IS NULL ORDER BY updatedAtMillis DESC")
     fun observeAll(): Flow<List<SecureNoteEntity>>
 

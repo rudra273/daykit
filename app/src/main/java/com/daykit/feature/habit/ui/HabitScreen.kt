@@ -25,12 +25,15 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -1907,8 +1910,13 @@ private fun HabitEditorPage(
 
     val editorListState = rememberLazyListState()
 
-    Scaffold(containerColor = MaterialTheme.colorScheme.background) { innerPadding ->
-        Column(modifier = Modifier.fillMaxSize()) {
+    @Suppress("UnusedMaterial3ScaffoldPaddingParameter") // AppTopBar handles statusBars; Column handles navBars + IME
+    Scaffold(containerColor = MaterialTheme.colorScheme.background) { _ ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+        ) {
             AppTopBar(
                 title = if (habit == null) "New habit" else "Edit habit",
                 onBack = onDismiss,
@@ -2148,7 +2156,7 @@ private fun HabitEditorPage(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = Spacing.lg)
-                    .padding(bottom = innerPadding.calculateBottomPadding() + Spacing.md, top = Spacing.sm),
+                    .padding(bottom = Spacing.md, top = Spacing.sm),
             ) {
                 if (canSave) {
                     Text(

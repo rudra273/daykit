@@ -55,6 +55,10 @@ class AppPreferencesBackupContributor(
         .put("pageBackground", PageBackgroundStore.get(context).takeUnless { it == PageBackgroundKind.Custom }?.name ?: PageBackgroundKind.Plain.name)
 
     override suspend fun importJson(payload: JSONObject) {
+        // Use the destination context, including an isolated context during a trial restore.
+        val editor = context.getSharedPreferences(
+            com.daykit.core.designsystem.PREF_APP_PREFS, Context.MODE_PRIVATE,
+        ).edit()
         val theme = ThemeMode.valueOf(payload.getString("theme"))
         val haptics = payload.getBoolean("haptics")
         val expenses = payload.getBoolean("expenseWidget")
@@ -65,25 +69,26 @@ class AppPreferencesBackupContributor(
         HapticStore.set(context, haptics)
 
         payload.optString("currency").takeIf { it.isNotEmpty() }?.let { code ->
-            if (runCatching { java.util.Currency.getInstance(code) }.isSuccess) AppPreferences.currencyCode = code
+            if (runCatching { java.util.Currency.getInstance(code) }.isSuccess) editor.putString(AppPreferences.KEY_CURRENCY, code)
         }
-        enumOrNull<WeekStart>(payload.optString("weekStart"))?.let { AppPreferences.weekStart = it }
-        enumOrNull<TimeFormatPreference>(payload.optString("timeFormat"))?.let { AppPreferences.timeFormat = it }
-        enumOrNull<StartTab>(payload.optString("startTab"))?.let { AppPreferences.startTab = it }
-        enumOrNull<CustomNavTab>(payload.optString("customNavTab"))?.let { AppPreferences.customNavTab = it }
-        if (payload.has("snoozeMinutes")) AppPreferences.snoozeMinutes = payload.getInt("snoozeMinutes")
-        if (payload.has("reminderFullScreen")) AppPreferences.reminderFullScreen = payload.getBoolean("reminderFullScreen")
-        if (payload.has("notifyFocusSession")) AppPreferences.notifyFocusSession = payload.getBoolean("notifyFocusSession")
-        if (payload.has("notifyFocusLimits")) AppPreferences.notifyFocusLimits = payload.getBoolean("notifyFocusLimits")
-        if (payload.has("notifyBackupStatus")) AppPreferences.notifyBackupStatus = payload.getBoolean("notifyBackupStatus")
+        enumOrNull<WeekStart>(payload.optString("weekStart"))?.let { editor.putString(AppPreferences.KEY_WEEK_START, it.name) }
+        enumOrNull<TimeFormatPreference>(payload.optString("timeFormat"))?.let { editor.putString(AppPreferences.KEY_TIME_FORMAT, it.name) }
+        enumOrNull<StartTab>(payload.optString("startTab"))?.let { editor.putString(AppPreferences.KEY_START_TAB, it.name) }
+        enumOrNull<CustomNavTab>(payload.optString("customNavTab"))?.let { editor.putString(AppPreferences.KEY_CUSTOM_NAV_TAB, it.name) }
+        if (payload.has("snoozeMinutes")) editor.putInt(AppPreferences.KEY_SNOOZE_MINUTES, com.daykit.core.data.ReminderSnooze.sanitize(payload.getInt("snoozeMinutes")))
+        if (payload.has("reminderFullScreen")) editor.putBoolean(AppPreferences.KEY_REMINDER_FULL_SCREEN, payload.getBoolean("reminderFullScreen"))
+        if (payload.has("notifyFocusSession")) editor.putBoolean(AppPreferences.KEY_NOTIFY_FOCUS_SESSION, payload.getBoolean("notifyFocusSession"))
+        if (payload.has("notifyFocusLimits")) editor.putBoolean(AppPreferences.KEY_NOTIFY_FOCUS_LIMITS, payload.getBoolean("notifyFocusLimits"))
+        if (payload.has("notifyBackupStatus")) editor.putBoolean(AppPreferences.KEY_NOTIFY_BACKUP_STATUS, payload.getBoolean("notifyBackupStatus"))
         enumOrNull<CardStyle>(payload.optString("cardStyle"))?.let { CardStyleStore.set(context, it) }
         enumOrNull<PageBackgroundKind>(payload.optString("pageBackground"))
             ?.takeUnless { it == PageBackgroundKind.Custom }
             ?.let { PageBackgroundStore.set(context, it) }
-        payload.optJSONArray("homeHiddenTools")?.let { AppPreferences.homeHiddenTools = it.strings().toSet() }
-        payload.optJSONArray("homeToolOrder")?.let { AppPreferences.homeToolOrder = it.strings() }
-        enumOrNull<HomeCardSize>(payload.optString("homeCardSize"))?.let { AppPreferences.homeCardSize = it }
-        if (payload.has("homeColumns")) AppPreferences.homeColumns = payload.getInt("homeColumns")
+        payload.optJSONArray("homeHiddenTools")?.let { editor.putStringSet(AppPreferences.KEY_HOME_HIDDEN_TOOLS, it.strings().toSet()) }
+        payload.optJSONArray("homeToolOrder")?.let { editor.putString(AppPreferences.KEY_HOME_TOOL_ORDER, it.strings().joinToString(",")) }
+        enumOrNull<HomeCardSize>(payload.optString("homeCardSize"))?.let { editor.putString(AppPreferences.KEY_HOME_CARD_SIZE, it.name) }
+        if (payload.has("homeColumns")) editor.putInt(AppPreferences.KEY_HOME_COLUMNS, com.daykit.core.data.HomeColumns.sanitize(payload.getInt("homeColumns")))
+        check(editor.commit())
     }
 
     private inline fun <reified E : Enum<E>> enumOrNull(name: String): E? =

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +33,8 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.SearchOff
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.VpnKey
@@ -44,6 +47,11 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.daykit.AppContainer
+import com.daykit.core.data.AppPreferences
 import com.daykit.core.designsystem.MinTouchTarget
 import com.daykit.core.designsystem.Spacing
 import com.daykit.core.designsystem.asAccentContainer
@@ -72,6 +81,7 @@ import com.daykit.core.designsystem.components.AppFab
 import com.daykit.core.designsystem.components.DestructiveButton
 import com.daykit.core.designsystem.components.EmptyState
 import com.daykit.core.designsystem.components.LoadingIndicator
+import com.daykit.core.designsystem.components.PrimaryButton
 import com.daykit.core.designsystem.components.RecentlyDeletedAction
 import com.daykit.core.designsystem.components.RecentlyDeletedSheet
 import com.daykit.core.designsystem.components.RowDivider
@@ -100,9 +110,35 @@ private sealed interface KeyEditorState {
 fun KeyStoreScreen(
     container: AppContainer,
     onBack: (() -> Unit)?,
+    onOpenHowSecure: () -> Unit = {},
 ) {
+    com.daykit.core.security.SensitiveScreen(container.sensitiveKeyManager)
+    val unlocked by container.sensitiveKeyManager.unlockedFlow.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    if (!unlocked || !lifecycle.isAtLeast(Lifecycle.State.STARTED)) return
+
+    val requireUnlock by remember(container) {
+        container.secureSettingRepository.observeKeyStoreLock()
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val generation = container.sensitiveKeyManager.unlockGeneration()
+    // Never save an approval across navigation, process recreation or an app lock.
+    var approved by remember(generation, requireUnlock) { mutableStateOf(false) }
+    if (requireUnlock == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingIndicator() }
+        return
+    }
+    if (requireUnlock == true && !approved) {
+        val authorize = com.daykit.feature.settings.ui.rememberSensitiveActions(container)
+        val requestUnlock = { authorize("Unlock Key Store for this visit") { approved = true } }
+        LaunchedEffect(generation) { requestUnlock() }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            PrimaryButton(text = "Unlock Key Store", onClick = requestUnlock)
+        }
+        return
+    }
+    var showSecurityIntro by remember { mutableStateOf(!AppPreferences.keyStoreIntroSeen) }
     val entries by container.keyStoreRepository
         .observeEntries()
         .collectAsStateWithLifecycle(initialValue = null)
@@ -114,7 +150,7 @@ fun KeyStoreScreen(
     val trashedEntries by container.keyStoreRepository
         .observeTrash()
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
     var searchActive by rememberSaveable { mutableStateOf(false) }
     val types = remember { listOf<KeyType?>(null) + KeyType.entries }
     val pagerState = rememberPagerState(pageCount = { types.size })
@@ -122,8 +158,8 @@ fun KeyStoreScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val errors = rememberErrorReporter(snackbarHostState, scope)
 
-    fun copy(label: String, value: String) {
-        SensitiveClipboard.copy(context, label, value)
+    fun copy(entry: KeyStoreEntry, label: String, value: String) {
+        SensitiveClipboard.copy(context, label, value, entry.highRisk)
         scope.launch { snackbarHostState.showSnackbar("$label copied") }
     }
 
@@ -166,7 +202,16 @@ fun KeyStoreScreen(
                     onSearchActiveChange = { searchActive = it; if (!it) query = "" },
                     onBack = onBack,
                     searchPlaceholder = "Search keys",
-                    actions = { RecentlyDeletedAction(onClick = { showTrash = true }) },
+                    actions = {
+                        IconButton(onClick = onOpenHowSecure) {
+                            Icon(
+                                imageVector = Icons.Rounded.VerifiedUser,
+                                contentDescription = "How DayKit secures your keys",
+                                tint = MaterialTheme.extendedColors.accents.green,
+                            )
+                        }
+                        RecentlyDeletedAction(onClick = { showTrash = true })
+                    },
                 )
                 ScrollableTabRow(
                     selectedTabIndex = pagerState.currentPage,
@@ -246,7 +291,7 @@ fun KeyStoreScreen(
                                     KeyEntryRow(
                                         entry = entry,
                                         onClick = { actionEntryId = entry.entryId },
-                                        onCopy = entry.quickCopyValue?.let { value -> { copy(entry.name, value) } },
+                                        onCopy = entry.quickCopyValue?.let { value -> { copy(entry, entry.name, value) } },
                                     )
                                     if (index < groupEntries.lastIndex) RowDivider(startIndent = RowDividerIndent)
                                 }
@@ -262,7 +307,7 @@ fun KeyStoreScreen(
         KeyDetailSheet(
             entry = entry,
             onDismiss = { actionEntryId = null },
-            onCopy = ::copy,
+            onCopy = { label, value -> copy(entry, label, value) },
             onToggleCode = { code, used ->
                 errors.launchGuarded("Couldn't update that code.") {
                     container.keyStoreRepository.setRecoveryCodeUsed(entry.entryId, code, used)
@@ -336,6 +381,97 @@ fun KeyStoreScreen(
                 }
             },
         )
+    }
+
+    if (showSecurityIntro) {
+        KeyStoreSecurityIntroSheet(
+            onDismiss = {
+                AppPreferences.keyStoreIntroSeen = true
+                showSecurityIntro = false
+            },
+            onOpenHowSecure = {
+                AppPreferences.keyStoreIntroSeen = true
+                showSecurityIntro = false
+                onOpenHowSecure()
+            },
+        )
+    }
+}
+
+@Composable
+private fun KeyStoreSecurityIntroSheet(
+    onDismiss: () -> Unit,
+    onOpenHowSecure: () -> Unit,
+) {
+    val accents = MaterialTheme.extendedColors.accents
+    AppBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = Spacing.lg, end = Spacing.lg, bottom = Spacing.lg),
+            verticalArrangement = Arrangement.spacedBy(Spacing.md),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AccentIconTile(
+                    icon = Icons.Rounded.VerifiedUser,
+                    accent = accents.green,
+                    size = 44.dp,
+                    iconSize = 24.dp,
+                )
+                Spacer(Modifier.width(Spacing.md))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "Your Key Store is protected",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "Encrypted locally and in DayKit backups",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.extendedColors.textMuted,
+                    )
+                }
+            }
+            Text(
+                text = "Every password, card, recovery code, and key you save here is encrypted with AES-256-GCM under a master key derived from your PIN/password and protected by your current security settings.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.extendedColors.textMuted,
+            )
+            AppCard(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(Spacing.md),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "• Never sent to any DayKit server",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "• Clipboard clearing depends on Android and your settings",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "• Keep your master key private and backed up — it cannot be recovered if forgotten",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+            SecondaryButton(
+                text = "How DayKit secures your keys",
+                modifier = Modifier.fillMaxWidth(),
+                leadingIcon = { Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                onClick = onOpenHowSecure,
+            )
+            PrimaryButton(
+                text = "Got it, continue to Key Store",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onDismiss,
+            )
+            Spacer(Modifier.height(Spacing.xs))
+        }
     }
 }
 
@@ -526,13 +662,16 @@ private fun KeyDetailSheet(
 }
 
 /** One stored value: its name, the value (masked until the eye is tapped if secret), copy. */
+private val KeyStoreEntry.highRisk: Boolean get() = type in setOf(KeyType.Crypto, KeyType.Recovery, KeyType.Card) ||
+    fields.any { it.kind in setOf(KeyFieldKind.Pin, KeyFieldKind.SeedPhrase, KeyFieldKind.RecoveryCodes) || (it.isCustom && it.kind.isSecret) }
+
 @Composable
 private fun KeyFieldRow(
     field: KeyField,
     onCopy: (label: String, value: String) -> Unit,
 ) {
     val secret = field.kind.isSecret
-    var revealed by rememberSaveable(field.key) { mutableStateOf(false) }
+    var revealed by remember(field.key) { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()

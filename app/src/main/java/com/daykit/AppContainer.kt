@@ -1,6 +1,9 @@
 package com.daykit
 
 import android.content.Context
+import com.daykit.core.backup.BackupToolKeys
+import com.daykit.core.backup.RestoreJournal
+import com.daykit.core.backup.RestoreCoordinator
 import android.net.Uri
 import androidx.core.content.edit
 import androidx.work.WorkManager
@@ -69,12 +72,13 @@ class AppContainer(context: Context) {
     val sensitiveValueCipher = SensitiveValueCipher(keyStoreCrypto)
     // Ties PIN derivations to this device so they can't be brute-forced elsewhere.
     private val pinHardwareBinding = PinHardwareBinding()
-    val credentialRepository = CredentialRepository(appContext, PasswordHasher(), pinHardwareBinding)
+    val envelopes = com.daykit.core.security.CredentialEnvelopeStore(appContext)
+    val credentialRepository = CredentialRepository(appContext, PasswordHasher(), pinHardwareBinding, envelope = envelopes)
 
     // Master key for the sensitive tools (vault, key store, secure notes). Its
     // primary wrapping key is PIN-derived; biometric unlock is an optional second
     // wrapper. The MSK is only in memory while unlocked.
-    val sensitiveKeyManager = SensitiveKeyManager(appContext, PasswordHasher(), pinHardwareBinding)
+    val sensitiveKeyManager = SensitiveKeyManager(appContext, PasswordHasher(), pinHardwareBinding, envelope = envelopes)
     val biometricUnlockManager = BiometricUnlockManager(appContext)
     val sessionValueCipher = SessionValueCipher(sensitiveKeyManager)
     val lockedPackageCache = LockedPackageCache(appContext)
@@ -97,7 +101,18 @@ class AppContainer(context: Context) {
     val database: DayKitDatabase by lazy {
         val passphraseProvider = DatabasePassphraseProvider(appContext, keyStoreCrypto)
         try {
-            DayKitDatabase.create(appContext, passphraseProvider)
+            DayKitDatabase.create(appContext, passphraseProvider).also { db ->
+                val journal = RestoreJournal(appContext, sensitiveValueCipher)
+                if (journal.pending()) {
+                    // Keep the database accessible even if storage is temporarily full.
+                    // The coordinator retries pending cleanup before any further restore.
+                    runCatching {
+                        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { journal.recover(db) }
+                        appLockRepository.reloadSelections()
+                    }.onFailure { android.util.Log.w("DayKit", "Restore recovery pending") }
+                }
+                java.io.File(appContext.cacheDir, "restore-trial").deleteRecursively()
+            }
         } catch (e: KeyUnavailableException) {
             storageFailure.value = e
             throw e
@@ -112,6 +127,7 @@ class AppContainer(context: Context) {
     fun resetAllLocalData() {
         runCatching { WorkManager.getInstance(appContext).cancelAllWork() }
         runCatching { if (database.isOpen) database.close() }
+        RestoreJournal(appContext, sensitiveValueCipher).discard()
         appContext.deleteDatabase("daykit_secure.db")
         runCatching { DatabasePassphraseProvider(appContext, keyStoreCrypto).clear() }
         runCatching { keyStoreCrypto.deleteKey() }
@@ -119,6 +135,7 @@ class AppContainer(context: Context) {
         runCatching { biometricUnlockManager.clear() }
         runCatching { credentialRepository.clear() }
         runCatching { pinHardwareBinding.clear() }
+        envelopes.clear()
         runCatching { lockedPackageCache.clear() }
         runCatching { focusBlockStore.clear() }
         runCatching { focusModeStore.clear() }
@@ -224,6 +241,7 @@ class AppContainer(context: Context) {
             context = appContext,
             dao = database.vaultFileDao(),
             streamingCrypto = VaultStreamingCrypto(),
+            sessionGeneration = sensitiveKeyManager::unlockGeneration,
             cipher = sessionValueCipher,
             unlockedFlow = sensitiveKeyManager.unlockedFlow,
         )
@@ -231,31 +249,17 @@ class AppContainer(context: Context) {
 
     val backupService: DayKitBackupService by lazy {
         DayKitBackupService(
+            database = database,
             crypto = BackupCrypto(PasswordHasher()),
             contributors = listOf(
                 KeyStoreBackupContributor(keyStoreRepository),
                 ExpenseBackupContributor(expenseRepository),
                 SecureNoteBackupContributor(secureNoteRepository),
-                HabitBackupContributor(habitRepository) { importedHabits ->
-                    val scheduler = HabitReminderScheduler(appContext)
-                    importedHabits.forEach(scheduler::schedule)
-                },
-                DayflowBackupContributor(dayflowRepository) {
-                    com.daykit.feature.widget.updateDayflowWidgets(appContext)
-                },
+                HabitBackupContributor(habitRepository),
+                DayflowBackupContributor(dayflowRepository),
                 VaultBackupContributor(vaultFileRepository),
-                com.daykit.feature.reminder.data.ReminderBackupContributor(reminderRepository) {
-                    reminderRepository.restoreAlarms { reminder ->
-                        com.daykit.feature.reminder.notification.ReminderNotifier.show(
-                            appContext, reminder.reminderId, reminder.title, reminder.scheduledAtMillis, alert = false)
-                    }
-                },
-                com.daykit.feature.applock.data.AppLockBackupContributor(appLockRepository, appContext.packageName) {
-                    if (credentialRepository.hasCredential() &&
-                        com.daykit.core.permissions.AppLockPermissionChecker.hasUsageAccess(appContext)) {
-                        com.daykit.feature.applock.service.AppMonitorService.start(appContext)
-                    }
-                },
+                com.daykit.feature.reminder.data.ReminderBackupContributor(reminderRepository),
+                com.daykit.feature.applock.data.AppLockBackupContributor(appLockRepository, appContext.packageName) {},
                 com.daykit.feature.eventlight.data.EventLightBackupContributor(appContext),
                 com.daykit.core.backup.AppPreferencesBackupContributor(appContext, secureSettingRepository),
                 FocusBackupContributor(
@@ -264,12 +268,36 @@ class AppContainer(context: Context) {
                     scheduleDao = database.focusScheduleDao(),
                     appLimitDao = database.focusAppLimitDao(),
                     appLimitCache = focusAppLimitCache,
-                    onImported = {
-                        val armed = focusScheduleRepository.reproject()
-                        FocusScheduleScheduler(appContext).arm(armed)
-                    },
                 ),
             ),
+        )
+    }
+
+    internal val restoreCoordinator by lazy {
+        RestoreCoordinator(appContext, database, backupService, sessionValueCipher, sensitiveValueCipher,
+            generation = {
+                if (!sensitiveKeyManager.isUnlocked()) throw com.daykit.core.security.SensitiveDataLockedException()
+                sensitiveKeyManager.unlockGeneration()
+            },
+            afterCommit = { tool ->
+                when (tool) {
+                    BackupToolKeys.KEY_STORE -> keyStoreRepository.liveEntriesOrNull()?.let(keyExpiryReminders::sync)
+                    BackupToolKeys.HABITS -> habitRepository.exportRecords().habits.forEach(HabitReminderScheduler(appContext)::schedule)
+                    BackupToolKeys.DAYFLOW -> com.daykit.feature.widget.updateDayflowWidgets(appContext)
+                    BackupToolKeys.REMINDERS -> reminderRepository.restoreAlarms { reminder ->
+                        com.daykit.feature.reminder.notification.ReminderNotifier.show(
+                            appContext, reminder.reminderId, reminder.title, reminder.scheduledAtMillis, alert = false)
+                    }
+                    BackupToolKeys.APP_LOCK -> {
+                        appLockRepository.reloadSelections()
+                        if (credentialRepository.hasCredential() &&
+                            com.daykit.core.permissions.AppLockPermissionChecker.hasUsageAccess(appContext)) {
+                            com.daykit.feature.applock.service.AppMonitorService.start(appContext)
+                        }
+                    }
+                    BackupToolKeys.FOCUS -> FocusScheduleScheduler(appContext).arm(focusScheduleRepository.reproject())
+                }
+            },
         )
     }
 

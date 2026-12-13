@@ -130,8 +130,8 @@ class KeyStoreRepository(
     }
 
     suspend fun exportRecords(): List<KeyStoreBackupRecord> {
-        return dao.getAll().mapNotNull { entity ->
-            entity.toDomainOrThrowIfLocked()
+        return dao.getAll().map { entity ->
+            entity.toDomainResult().getOrThrow()
         }.map { entry ->
             KeyStoreBackupRecord(
                 entryId = entry.entryId,
@@ -202,11 +202,13 @@ class KeyStoreRepository(
         createdAtMillis: Long,
         updatedAtMillis: Long,
     ): KeyStoreEntryEntity {
+        val single = document.isSingleValue
+        val format = if (single) KeyEntryDocument.FORMAT_SINGLE else KeyEntryDocument.FORMAT_DOCUMENT
+        val cipher = com.daykit.core.security.RecordCipher(this.cipher, entryId, format)
         val namePayload = cipher.encryptString(name, aad = AAD_NAME)
         val labelPayload = cipher.encryptString(label, aad = AAD_LABEL)
         // A plain one-value Key keeps the original format, so older backups and app versions
         // read it unchanged. Documents use their own AAD, binding the format to the ciphertext.
-        val single = document.isSingleValue
         val valuePayload = if (single) {
             cipher.encryptString(document.fields.first { it.key == KeyType.VALUE }.value, aad = AAD_VALUE)
         } else {
@@ -239,6 +241,7 @@ class KeyStoreRepository(
 
     private fun KeyStoreEntryEntity.toDomainResult(): Result<KeyStoreEntry> {
         return runCatching {
+            val cipher = com.daykit.core.security.RecordCipher(cipher, entryId, format)
             val valuePayload = CipherPayload(valueCiphertext, valueIv)
             val document = when (format) {
                 KeyEntryDocument.FORMAT_DOCUMENT ->

@@ -65,6 +65,7 @@ private enum class CropAspect(val label: String, val ratio: Float?) {
 @Composable
 fun ImageCropDialog(
     image: ImageBitmap,
+    initialCrop: CropRect? = null,
     onDismiss: () -> Unit,
     onConfirm: (CropRect) -> Unit,
 ) {
@@ -77,6 +78,7 @@ fun ImageCropDialog(
         var pan by remember { mutableStateOf(Offset.Zero) }
         val rectState = remember { CropRectHolder() }
         var freeFrame by remember { mutableStateOf<Rect?>(null) }
+        var appliedInitialCrop by remember { mutableStateOf(false) }
 
         Column(
             modifier = Modifier.fillMaxSize().background(Color.Black).systemBarsPadding().padding(Spacing.lg),
@@ -114,6 +116,15 @@ fun ImageCropDialog(
                 val frameLeft = center.x - frameW / 2
                 val frameTop = center.y - frameH / 2
                 val currentImageRect = Rect(imgLeft, imgTop, imgLeft + shownW, imgTop + shownH)
+                if (free && !appliedInitialCrop && initialCrop != null && shownW > 1f && shownH > 1f) {
+                    freeFrame = Rect(
+                        left = imgLeft + initialCrop.left.coerceIn(0f, 1f) * shownW,
+                        top = imgTop + initialCrop.top.coerceIn(0f, 1f) * shownH,
+                        right = imgLeft + initialCrop.right.coerceIn(0f, 1f) * shownW,
+                        bottom = imgTop + initialCrop.bottom.coerceIn(0f, 1f) * shownH,
+                    )
+                    appliedInitialCrop = true
+                }
                 val activeFrame = if (free) (freeFrame ?: currentImageRect) else Rect(frameLeft, frameTop, frameLeft + frameW, frameTop + frameH)
                 rectState.image = currentImageRect
                 rectState.frame = activeFrame

@@ -66,6 +66,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -88,6 +89,7 @@ import com.daykit.AppContainer
 import com.daykit.core.designsystem.Spacing
 import com.daykit.core.designsystem.components.AppCard
 import com.daykit.core.designsystem.components.AppExtendedFab
+import com.daykit.core.designsystem.components.BetaBadge
 import com.daykit.core.designsystem.components.AppTopBar
 import com.daykit.core.designsystem.components.AppTopBarHeight
 import com.daykit.core.designsystem.components.EmptyState
@@ -107,6 +109,9 @@ fun FileLockerScreen(
     container: AppContainer,
     onBack: (() -> Unit)?,
 ) {
+    com.daykit.core.security.SensitiveScreen(container.sensitiveKeyManager)
+    val unlocked by container.sensitiveKeyManager.unlockedFlow.collectAsState()
+    val authorize = com.daykit.feature.settings.ui.rememberSensitiveActions(container)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repository = container.vaultFileRepository
@@ -142,7 +147,7 @@ fun FileLockerScreen(
         val exportIds = pendingExportIds
         pendingExportIds = emptySet()
         container.sensitiveKeyManager.runWhenUnlocked {
-            if (exportIds.isNotEmpty()) {
+            if (exportIds.isNotEmpty()) authorize("Export ${exportIds.size} files outside DayKit") {
                 errors.launchGuarded(
                     failureMessage = "Export failed. The files are still in the vault.",
                     onFailure = { working = false },
@@ -162,6 +167,7 @@ fun FileLockerScreen(
 
     fun importUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
+        if (uris.size > 100) { snack("Choose at most 100 files"); return }
         errors.launchGuarded(
             failureMessage = "Import failed. Nothing was added to the vault.",
             onFailure = { working = false },
@@ -176,7 +182,7 @@ fun FileLockerScreen(
                         if (repository.importFile(uri)) removedOriginals += 1
                         imported += 1
                     }.onFailure { error ->
-                        android.util.Log.e("FileVault", "Import failed for $uri", error)
+                        android.util.Log.w("FileVault", "Import failed")
                         failed += 1
                     }
                 }
@@ -196,7 +202,7 @@ fun FileLockerScreen(
 
     val pickMediaLauncher = rememberLauncherForActivityResult(HideableMediaPickerContract()) { uris ->
         if (uris.isNotEmpty()) {
-            container.sensitiveKeyManager.runWhenUnlocked { importUris(uris) }
+            container.sensitiveKeyManager.runWhenUnlocked { pendingShareConfirm = uris }
         }
     }
 
@@ -210,7 +216,8 @@ fun FileLockerScreen(
         }
     }
 
-    val activePreview = previewItem
+    LaunchedEffect(unlocked) { if (!unlocked) previewItem = null }
+    val activePreview = previewItem.takeIf { unlocked }
     if (activePreview != null) {
         FileLockerPreviewScreen(
             item = activePreview,
@@ -238,6 +245,7 @@ fun FileLockerScreen(
                     },
                     onRestore = {
                         val toRestore = selectedIds.toList()
+                        authorize("Move ${toRestore.size} files to shared storage") {
                         errors.launchGuarded(
                             failureMessage = "Unlock failed. The files are still in the vault.",
                             onFailure = { working = false },
@@ -258,6 +266,7 @@ fun FileLockerScreen(
                                     "$restored of ${toRestore.size} file(s) unlocked back to Gallery."
                                 },
                             )
+                        }
                         }
                     },
                     onDelete = {
@@ -285,6 +294,18 @@ fun FileLockerScreen(
                 AppTopBar(
                     title = "File Vault",
                     onBack = onBack,
+                    titleContent = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "File Vault",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            BetaBadge()
+                        }
+                    },
                     actions = { RecentlyDeletedAction(onClick = { showTrash = true }) },
                 )
             }
@@ -450,7 +471,7 @@ fun FileLockerScreen(
             title = { Text("Add to File Vault?", style = MaterialTheme.typography.titleLarge) },
             text = {
                 Text(
-                    text = "Encrypt $count shared ${if (count == 1) "file" else "files"} into your File Vault? " +
+                    text = "Encrypt $count selected ${if (count == 1) "file" else "files"} into your File Vault? " +
                         "If Android permits, the original copy will be removed from Gallery after encryption.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.extendedColors.textMuted,
@@ -464,7 +485,7 @@ fun FileLockerScreen(
                         container.sensitiveKeyManager.runWhenUnlocked { importUris(toImport) }
                     },
                 ) {
-                    Text("Encrypt")
+                    Text("Encrypt and move")
                 }
             },
             dismissButton = {

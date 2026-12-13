@@ -17,6 +17,7 @@ import java.security.MessageDigest
 sealed interface PinVerifyResult {
     data object Success : PinVerifyResult
     data object Wrong : PinVerifyResult
+    data object Unavailable : PinVerifyResult
     data class LockedOut(val remainingMillis: Long) : PinVerifyResult
 }
 
@@ -34,29 +35,28 @@ class CredentialRepository(
     private val monotonicClock: () -> Long = { runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L) },
     // Overridable only so instrumented tests never touch the real credential.
     prefsName: String = PREFS_NAME,
+    internal val envelope: CredentialEnvelopeStore? = null,
 ) {
     private val appContext = context.applicationContext
     private val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-    private val verifyLock = Any()
+    internal val verifyLock = Any()
 
     fun hasCredential(): Boolean {
-        return prefs.contains(KEY_SALT) && prefs.contains(KEY_HASH)
+        return envelope?.exists() == true || prefs.contains(KEY_SALT) && prefs.contains(KEY_HASH)
     }
 
     /** Kind of the stored credential. Credentials saved before kinds existed are PINs. */
     fun credentialKind(): CredentialKind =
-        prefs.getString(KEY_KIND, null)
+        envelope?.current()?.kind ?: prefs.getString(KEY_KIND, null)
             ?.let { stored -> CredentialKind.entries.firstOrNull { it.name == stored } }
             ?: CredentialKind.Pin
 
-    /**
-     * True when the stored credential is hardware-bound (v2) yet its hardware HMAC key
-     * is missing from Android Keystore — meaning no PIN can ever verify without a reset.
-     */
-    fun isHardwareKeyMissing(): Boolean =
-        hasCredential() && hashVersion() >= HASH_VERSION_HARDWARE && !hardwareBinding.hasKey()
+    fun isHardwareBound(): Boolean = if (envelope?.exists() == true) {
+        envelope.current()?.binding?.verifiedHardware() == true
+    } else hasCredential() && hashVersion() == HASH_VERSION_HARDWARE && hardwareBinding.verifiedHardware()
 
-    fun saveCredential(secret: CharArray, kind: CredentialKind = credentialKind()) {
+    internal fun saveCredential(secret: CharArray, kind: CredentialKind = credentialKind()) {
+        check(envelope == null)
         synchronized(verifyLock) {
             try {
                 val salt = passwordHasher.newSalt()
@@ -93,12 +93,24 @@ class CredentialRepository(
                 return PinVerifyResult.LockedOut(remaining)
             }
 
-            val salt = prefs.getString(KEY_SALT, null)?.decodeBase64()
-            val expectedHash = prefs.getString(KEY_HASH, null)?.decodeBase64()
-            val matches = salt != null && expectedHash != null && matches(secret, salt, expectedHash)
+            val matches = if (envelope?.exists() == true) {
+                val active = envelope.current() ?: return PinVerifyResult.Unavailable
+                try { active.verify(secret) } catch (_: Exception) { return PinVerifyResult.Unavailable }
+            } else {
+                try {
+                    // An absent legacy verifier may still be repaired by authenticating the
+                    // original wrapped key. Keep that attempt subject to normal throttling.
+                    val salt = prefs.getString(KEY_SALT, null)?.decodeBase64()
+                    val expectedHash = prefs.getString(KEY_HASH, null)?.decodeBase64()
+                    salt != null && expectedHash != null && matches(secret, salt, expectedHash)
+                } catch (_: Exception) {
+                    // A failed Keystore operation provides no evidence of a wrong guess.
+                    return PinVerifyResult.Unavailable
+                }
+            }
 
             if (matches) {
-                if (hashVersion() < HASH_VERSION_HARDWARE) {
+                if (envelope == null && hashVersion() < HASH_VERSION_HARDWARE) {
                     // The PIN is only in hand at verify time, so upgrade here.
                     // saveCredential wipes its argument, so hand it a copy.
                     runCatching { saveCredential(secret.copyOf(), credentialKind()) }
@@ -123,7 +135,15 @@ class CredentialRepository(
      * threshold. Falls back to [MIN_PIN_LENGTH] for credentials saved before the
      * length was recorded. Meaningless for [CredentialKind.Password].
      */
-    fun pinLength(): Int = prefs.getInt(KEY_PIN_LENGTH, MIN_PIN_LENGTH)
+    fun pinLength(): Int = envelope?.current()?.length ?: prefs.getInt(KEY_PIN_LENGTH, LEGACY_DEFAULT_PIN_LENGTH)
+
+    internal fun retireLegacy() {
+        check(prefs.edit().remove(KEY_SALT).remove(KEY_HASH).remove(KEY_PIN_LENGTH)
+            .remove(KEY_KIND).remove(KEY_HASH_VERSION).commit())
+    }
+
+    fun protection(): String = envelope?.current()?.let { it.binding.securityLevel() }
+        ?: if (isHardwareBound()) hardwareBinding.securityLevel() else "Legacy"
 
     /** Remaining lockout in millis, or 0 if not currently locked out. */
     fun lockoutRemainingMillis(): Long = currentLockoutRemainingMillis(clock())
@@ -150,26 +170,22 @@ class CredentialRepository(
         Settings.Global.getInt(appContext.contentResolver, Settings.Global.BOOT_COUNT, -1)
     }.getOrDefault(-1)
 
-    /**
-     * The verifier is Argon2id bound to this device by [PinHardwareBinding], so
-     * like the wrapped MSK it cannot be brute-forced off the phone. Falls back to
-     * the plain Argon2id encoding if the binding key cannot be created.
-     */
     private fun hashForStorage(secret: CharArray, salt: ByteArray): Pair<Int, ByteArray> {
         val argonHash = passwordHasher.hash(secret, salt)
-        return runCatching {
+        return try {
             HASH_VERSION_HARDWARE to hardwareBinding.bind(argonHash, createIfMissing = true)
-        }.getOrElse { HASH_VERSION_ARGON_ONLY to argonHash }
+        } finally { argonHash.fill(0) }
     }
 
     private fun matches(secret: CharArray, salt: ByteArray, expectedHash: ByteArray): Boolean {
         if (hashVersion() < HASH_VERSION_HARDWARE) {
             return passwordHasher.matches(secret, salt, expectedHash)
         }
-        val candidate = runCatching {
-            hardwareBinding.bind(passwordHasher.hash(secret, salt), createIfMissing = false)
-        }.getOrNull() ?: return false
-        return MessageDigest.isEqual(candidate, expectedHash)
+        val hash = passwordHasher.hash(secret, salt)
+        val candidate = try {
+            hardwareBinding.bind(hash, createIfMissing = false)
+        } finally { hash.fill(0) }
+        return try { MessageDigest.isEqual(candidate, expectedHash) } finally { candidate.fill(0) }
     }
 
     private fun hashVersion(): Int = prefs.getInt(KEY_HASH_VERSION, HASH_VERSION_ARGON_ONLY)
@@ -238,10 +254,12 @@ class CredentialRepository(
     companion object {
         /** Minimum digits required for a new master PIN. */
         const val MIN_PIN_LENGTH = 6
+        const val LEGACY_DEFAULT_PIN_LENGTH = 6
+        const val RECOMMENDED_PIN_LENGTH = 8
         const val MAX_PIN_LENGTH = 12
 
         /** Bounds for a new alphanumeric master password. */
-        const val MIN_PASSWORD_LENGTH = 8
+        const val MIN_PASSWORD_LENGTH = 15
         const val MAX_PASSWORD_LENGTH = 64
 
         /** Keeps typed input within what [kind] allows; digits only for a PIN. */
@@ -251,15 +269,32 @@ class CredentialRepository(
         }
 
         /** Why [secret] cannot be a new credential of [kind], or null when it can. */
-        fun newCredentialError(secret: String, kind: CredentialKind): String? = when (kind) {
-            CredentialKind.Pin ->
-                if (secret.length < MIN_PIN_LENGTH) "Use at least $MIN_PIN_LENGTH digits" else null
-            CredentialKind.Password -> when {
-                secret.length < MIN_PASSWORD_LENGTH -> "Use at least $MIN_PASSWORD_LENGTH characters"
-                secret.none(Char::isLetter) || secret.none { !it.isLetter() } ->
-                    "Mix letters with numbers or symbols"
-                else -> null
+        fun newCredentialError(secret: String, kind: CredentialKind, length: Int? = null): String? =
+            when (kind) {
+                CredentialKind.Pin -> when {
+                    secret.length !in MIN_PIN_LENGTH..MAX_PIN_LENGTH || secret.any { !it.isDigit() } ->
+                        "Use 6–12 digits"
+                    length != null && length != secret.length -> "Enter exactly $length digits"
+                    weakPin(secret) -> "Avoid repeated or sequential digits"
+                    else -> null
+                }
+                CredentialKind.Password -> if (secret.length > MAX_PASSWORD_LENGTH)
+                    "Use at most $MAX_PASSWORD_LENGTH characters" else passwordError(secret)
             }
+
+        private fun weakPin(pin: String): Boolean {
+            val digits = pin.map { it.digitToInt() }
+            return (1..pin.length / 2).any { n -> pin.length % n == 0 && pin.take(n).repeat(pin.length / n) == pin } ||
+                listOf(1, 9).any { step -> digits.zipWithNext().all { (a,b) -> (b-a+10)%10 == step } } ||
+                pin in setOf("12312345", "112233", "11223344", "121314", "123321", "12344321")
+        }
+
+        fun passwordError(value: String): String? = when {
+            value.trim().length < MIN_PASSWORD_LENGTH -> "Use at least 15 characters"
+            value.toSet().size < 5 || value.lowercase().matches(
+                Regex("(password|qwerty|letmein|daykit|welcome|admin|iloveyou|1234567890)[0-9!@#$%]*")
+            ) -> "Choose a less predictable passphrase"
+            else -> null
         }
 
         private const val PREFS_NAME = "daykit_credential_store"

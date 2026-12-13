@@ -1,4 +1,8 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@file:OptIn(
+    androidx.compose.foundation.ExperimentalFoundationApi::class,
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+    androidx.compose.foundation.layout.ExperimentalLayoutApi::class,
+)
 
 package com.daykit.feature.dayflow.ui
 
@@ -7,6 +11,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,6 +56,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -95,6 +102,7 @@ import com.daykit.core.designsystem.components.SecondaryButton
 import com.daykit.core.designsystem.components.SegmentedControl
 import com.daykit.core.designsystem.components.ditheredGlow
 import com.daykit.core.designsystem.components.rememberErrorReporter
+import com.daykit.core.designsystem.components.rememberKeyboardBringIntoViewSpec
 import com.daykit.core.designsystem.extendedColors
 import com.daykit.core.designsystem.tabularNums
 import com.daykit.core.util.Money
@@ -398,16 +406,20 @@ fun DayflowScreen(container: AppContainer, onBack: (() -> Unit)?) {
                 modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm),
             )
 
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = Spacing.lg,
-                    end = Spacing.lg,
-                    top = Spacing.xs,
-                    bottom = innerPadding.calculateBottomPadding() + Spacing.xxl,
-                ),
-                verticalArrangement = Arrangement.spacedBy(Spacing.md),
-            ) {
+            val bringIntoViewSpec = rememberKeyboardBringIntoViewSpec()
+            CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoViewSpec) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .imePadding(),
+                    contentPadding = PaddingValues(
+                        start = Spacing.lg,
+                        end = Spacing.lg,
+                        top = Spacing.xs,
+                        bottom = innerPadding.calculateBottomPadding() + Spacing.xxl,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.md),
+                ) {
                 when (selectedTab) {
                     DayflowTab.Today -> {
                         val dayPlanForHero = allPlanItems.filter { it.date == selectedDate.toString() }
@@ -872,6 +884,7 @@ fun DayflowScreen(container: AppContainer, onBack: (() -> Unit)?) {
                         }
                     }
                 }
+            }
             }
         }
     }

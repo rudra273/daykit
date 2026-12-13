@@ -1,5 +1,7 @@
 package com.daykit.core.security
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -45,9 +47,12 @@ class SensitiveKeyManager(
     private val hardwareBinding: PinHardwareBinding,
     // Overridable only so instrumented tests never touch the real key material.
     prefsName: String = PREFS_NAME,
+    private val envelope: CredentialEnvelopeStore? = null,
 ) {
     private val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
+    var sensitiveScreens by androidx.compose.runtime.mutableIntStateOf(0)
+        internal set
     private val keyCache = SessionKeyCache()
     private val _unlockedFlow = MutableStateFlow(false)
 
@@ -67,7 +72,7 @@ class SensitiveKeyManager(
 
     /** True once a PIN has been set and the MSK has been created & wrapped. */
     fun isInitialized(): Boolean =
-        prefs.contains(KEY_SALT) && prefs.contains(KEY_WRAPPED_MSK) && prefs.contains(KEY_WRAPPED_IV)
+        envelope?.exists() == true || prefs.contains(KEY_SALT) && prefs.contains(KEY_WRAPPED_MSK) && prefs.contains(KEY_WRAPPED_IV)
 
     /** True while the MSK is held in memory (user is unlocked). */
     fun isUnlocked(): Boolean = keyCache.isUnlocked()
@@ -78,7 +83,7 @@ class SensitiveKeyManager(
      * user is not immediately re-prompted after onboarding. Does not wipe [pin]
      * (the caller owns it).
      */
-    fun initialize(pin: CharArray) {
+    internal fun initialize(pin: CharArray) {
         val generation = keyCache.generation()
         val msk = ByteArray(MSK_BYTES).also(secureRandom::nextBytes)
         try {
@@ -101,13 +106,11 @@ class SensitiveKeyManager(
         val generation = keyCache.generation()
         val msk = unwrap(pin) ?: return false
         try {
-            if (wrapVersion() < WRAP_VERSION_HARDWARE) {
+            if (envelope == null && wrapVersion() < WRAP_VERSION_HARDWARE) {
                 // Best effort: a failed upgrade leaves the working v1 wrap in place.
                 runCatching { persistWrapped(pin, msk) }
             }
-            val installed = keyCache.install(msk, generation)
-            if (installed) _unlockedFlow.value = true
-            return installed
+            return unlockWithMasterKey(msk, generation)
         } finally {
             msk.fill(0)
         }
@@ -117,7 +120,7 @@ class SensitiveKeyManager(
     fun unlockGeneration(): Long = keyCache.generation()
 
     /** Installs an MSK recovered by a successful biometric CryptoObject operation. */
-    fun unlockWithMasterKey(msk: ByteArray, expectedGeneration: Long): Boolean {
+    @Synchronized fun unlockWithMasterKey(msk: ByteArray, expectedGeneration: Long): Boolean {
         if (msk.size != MSK_BYTES) return false
         val installed = keyCache.install(msk, expectedGeneration)
         if (installed) _unlockedFlow.value = true
@@ -155,7 +158,7 @@ class SensitiveKeyManager(
      * the MSK (in which case nothing is changed). The MSK — and therefore all
      * encrypted data — is preserved.
      */
-    fun rewrap(oldPin: CharArray, newPin: CharArray): Boolean {
+    internal fun rewrap(oldPin: CharArray, newPin: CharArray): Boolean {
         val generation = keyCache.generation()
         val msk = unwrap(oldPin) ?: return false
         try {
@@ -211,7 +214,7 @@ class SensitiveKeyManager(
     }
 
     /** Wipes the MSK from memory immediately, cancelling any grace window. */
-    fun lock() {
+    @Synchronized fun lock() {
         mainHandler.removeCallbacks(lockAfterGrace)
         backgroundDeadline.clear()
         keyCache.clear()
@@ -230,7 +233,11 @@ class SensitiveKeyManager(
     }
 
     /** Unwraps the stored MSK with [pin], or null when the PIN is wrong. Caller zeroes it. */
-    private fun unwrap(pin: CharArray): ByteArray? {
+    internal fun retireLegacy() { check(prefs.edit().clear().commit()) }
+    internal fun legacyBound() = wrapVersion() == WRAP_VERSION_HARDWARE
+
+    internal fun unwrap(pin: CharArray): ByteArray? {
+        if (envelope?.exists() == true) return envelope.current()?.open(pin)
         val salt = prefs.getString(KEY_SALT, null)?.b64d() ?: return null
         val ct = prefs.getString(KEY_WRAPPED_MSK, null)?.b64d() ?: return null
         val iv = prefs.getString(KEY_WRAPPED_IV, null)?.b64d() ?: return null
@@ -247,18 +254,12 @@ class SensitiveKeyManager(
         }
     }
 
-    /**
-     * Wraps [msk] under [pin] with a fresh salt at the hardware-bound version,
-     * falling back to Argon2id-only if this device cannot make the binding key, so
-     * setup never fails outright. One commit replaces salt, wrap and version together.
-     */
+    /** Legacy-format fixture writer. Production writes only through CredentialEnvelopeStore. */
     private fun persistWrapped(pin: CharArray, msk: ByteArray) {
         val salt = passwordHasher.newSalt()
-        val (version, wrappingKey) = runCatching {
-            WRAP_VERSION_HARDWARE to deriveWrappingKey(pin, salt, WRAP_VERSION_HARDWARE, createBindingKey = true)
-        }.getOrElse {
-            WRAP_VERSION_ARGON_ONLY to deriveWrappingKey(pin, salt, WRAP_VERSION_ARGON_ONLY, createBindingKey = false)
-        }
+        check(envelope == null)
+        val version = WRAP_VERSION_HARDWARE
+        val wrappingKey = deriveWrappingKey(pin, salt, version, createBindingKey = true)
         try {
             val wrapped = aesGcmEncrypt(wrappingKey, msk)
             prefs.edit(commit = true) {

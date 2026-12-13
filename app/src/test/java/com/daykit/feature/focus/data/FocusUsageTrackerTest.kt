@@ -59,6 +59,27 @@ class FocusUsageTrackerTest {
         assertEquals("2h 15m", FocusUsageTracker.formatUsage(135 * 60_000L))
     }
 
+    @Test
+    fun `formatRemaining rounds partial minutes up so used and left match the limit`() {
+        assertEquals("0m", FocusUsageTracker.formatRemaining(0L))
+        assertEquals("0m", FocusUsageTracker.formatRemaining(-100L))
+        assertEquals("< 1m", FocusUsageTracker.formatRemaining(30_000L))
+        assertEquals("1m", FocusUsageTracker.formatRemaining(60_000L))
+        assertEquals("2m", FocusUsageTracker.formatRemaining(60_001L))
+        assertEquals("26m", FocusUsageTracker.formatRemaining(25 * 60_000L + 30_000L))
+        assertEquals("1h", FocusUsageTracker.formatRemaining(59 * 60_000L + 30_000L))
+        assertEquals("1h 1m", FocusUsageTracker.formatRemaining(60 * 60_000L + 1_000L))
+
+        val limitMillis = 30 * 60_000L
+        val usedX = 4 * 60_000L + 20_000L
+        assertEquals("4m", FocusUsageTracker.formatUsage(usedX))
+        assertEquals("26m", FocusUsageTracker.formatRemaining(limitMillis - usedX))
+
+        val usedIg = 19 * 60_000L + 45_000L
+        assertEquals("19m", FocusUsageTracker.formatUsage(usedIg))
+        assertEquals("11m", FocusUsageTracker.formatRemaining(limitMillis - usedIg))
+    }
+
     private fun resumed(pkg: String, at: Long, cls: String = "Main") =
         ForegroundTransition(pkg, cls, at, ForegroundTransition.Kind.Resumed)
 

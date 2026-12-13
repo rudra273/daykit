@@ -1,16 +1,16 @@
 package com.daykit.core.backup
 
-import com.daykit.core.security.SensitiveDataLockedException
-import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
+import androidx.room.withTransaction
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 class DayKitBackupService(
     private val crypto: BackupCrypto,
     private val contributors: List<BackupContributor>,
+    private val database: com.daykit.core.data.DayKitDatabase? = null,
 ) {
-    private val operationMutex = Mutex()
+    internal val operationMutex = Mutex()
 
     suspend fun exportEncrypted(password: CharArray, includedToolKeys: Set<String> = includedBackupToolKeys(false, false, false)): String =
         try { operationMutex.withLock { exportInternal(password, includedToolKeys) } }
@@ -18,100 +18,73 @@ class DayKitBackupService(
 
     private suspend fun exportInternal(password: CharArray, includedToolKeys: Set<String>): String {
         val tools = JSONObject()
-        contributors
-            .filter { contributor -> contributor.toolKey in includedToolKeys }
-            .forEach { contributor ->
-            tools.put(
-                contributor.toolKey,
-                JSONObject()
-                    .put("schemaVersion", contributor.schemaVersion)
-                    .put("payload", contributor.exportJson()),
-            )
+        suspend fun collectSnapshot() {
+            // Keep the Event Light contributor for restoring older archives only.
+            contributors.filter { it.toolKey != BackupToolKeys.EVENT_LIGHT && it.toolKey in includedToolKeys }.forEach { contributor ->
+                tools.put(
+                    contributor.toolKey,
+                    JSONObject()
+                        .put("schemaVersion", contributor.schemaVersion)
+                        .put("payload", contributor.exportJson()),
+                )
+            }
         }
-
+        if (database == null) collectSnapshot() else database.withTransaction {
+            collectSnapshot()
+            val actual = inventory(tools)
+            fun checkIds(name: String, expected: List<String>) {
+                check(actual.getJSONArray(name).toString() == org.json.JSONArray(expected.sorted()).toString())
+            }
+            if (tools.has(BackupToolKeys.KEY_STORE)) checkIds("entryId", database.keyStoreEntryDao().getAll().map { it.entryId })
+            if (tools.has(BackupToolKeys.NOTES)) {
+                val dao = database.secureNoteDao()
+                val notes = dao.getAll()
+                checkIds("noteId", notes.map { it.noteId })
+                checkIds("imageId", notes.flatMap { dao.getImagesForNote(it.noteId).map { row -> row.imageId } })
+            }
+            if (tools.has(BackupToolKeys.VAULT)) checkIds("fileId", database.vaultFileDao().observeAllOnce().map { it.fileId })
+        }
         val payload = JSONObject()
+            .put("inventory", inventory(tools))
             .put("app", "DayKit")
             .put("payloadVersion", PAYLOAD_VERSION)
             .put("exportedAtMillis", System.currentTimeMillis())
             .put("tools", tools)
 
-        val encrypted = crypto.encrypt(payload, password).toString()
+        val verificationPassword = password.copyOf()
+        val encrypted = try {
+            val envelope = crypto.encrypt(payload, password)
+            check(crypto.decrypt(envelope, verificationPassword).getJSONObject("inventory").toString() == payload.getJSONObject("inventory").toString()) {
+                "Backup verification failed"
+            }
+            envelope.toString()
+        } finally { verificationPassword.fill(' ') }
         if (encrypted.length > BackupLimits.MAX_ENVELOPE_BYTES) {
             throw BackupSizeException("This backup exceeds the supported 16 MiB file size. Turn off optional utilities to reduce its size.")
         }
         return encrypted
     }
 
-    /**
-     * Restores a backup, returning a per-tool [ImportReport] so the caller can tell
-     * the user exactly what came back and what did not. Sections are never dropped
-     * silently: anything skipped or failed is reported.
-     *
-     * A payload written by an *older* app version is accepted; only a payload from a
-     * newer version than this build understands is rejected outright.
-     */
-    suspend fun importEncrypted(encryptedBackup: String, password: CharArray): ImportReport =
-        try { operationMutex.withLock { importInternal(encryptedBackup, password) } }
-        finally { password.fill('\u0000') }
-
-    private suspend fun importInternal(encryptedBackup: String, password: CharArray): ImportReport {
+    internal fun readTools(encryptedBackup: String, password: CharArray): JSONObject {
         if (encryptedBackup.length > BackupLimits.MAX_ENVELOPE_BYTES) {
             throw BackupSizeException("This backup exceeds the supported 16 MiB file size.")
         }
         val payload = crypto.decrypt(JSONObject(encryptedBackup), password)
+        require(payload.getString("app") == "DayKit") { "Unexpected backup application" }
         val payloadVersion = payload.getInt("payloadVersion")
+        require(payloadVersion > 0) { "Invalid backup version" }
         if (payloadVersion > PAYLOAD_VERSION) {
             throw NewerBackupException(payloadVersion, PAYLOAD_VERSION)
         }
 
         val tools = payload.getJSONObject("tools")
-        val restored = mutableListOf<String>()
-        val skipped = mutableListOf<SkippedSection>()
-
-        tools.keys().forEach { key ->
-            if (contributors.none { it.toolKey == key }) skipped += SkippedSection(key, "This utility is not supported by this app version")
+        require(tools.length() > 0) { "Empty backup" }
+        if (payload.has("inventory")) {
+            val it = payload.getJSONObject("inventory")
+            require(it.toString() == inventory(tools).toString()) { "Backup inventory mismatch" }
         }
-        contributors.forEach { contributor ->
-            if (!tools.has(contributor.toolKey)) return@forEach
-            // One malformed or future-shaped section must not abort the whole
-            // restore and leave the DB half-populated.
-            runCatching {
-                val section = tools.getJSONObject(contributor.toolKey)
-                val sectionVersion = section.getInt("schemaVersion")
-                if (sectionVersion < 1 || sectionVersion > contributor.schemaVersion) {
-                    skipped += SkippedSection(
-                        toolKey = contributor.toolKey,
-                        reason = "Saved in format v$sectionVersion, this version reads " +
-                            "v1–v${contributor.schemaVersion}",
-                    )
-                } else {
-                    contributor.importJson(section.getJSONObject("payload"))
-                    restored += contributor.toolKey
-                }
-            }.onFailure { error ->
-                if (error is CancellationException || error is SensitiveDataLockedException) throw error
-                skipped += SkippedSection(
-                    toolKey = contributor.toolKey,
-                    reason = error.message ?: "Could not be read",
-                )
-            }
-        }
-
-        return ImportReport(restored = restored, skipped = skipped)
+        return tools
     }
-
-    /** Outcome of a restore, so the UI never reports success over missing data. */
-    data class ImportReport(
-        val restored: List<String>,
-        val skipped: List<SkippedSection>,
-    ) {
-        val isCompleteRestore: Boolean get() = skipped.isEmpty()
-    }
-
-    data class SkippedSection(
-        val toolKey: String,
-        val reason: String,
-    )
 
     /** A backup written by a newer app version than this build can read. */
     class NewerBackupException(
@@ -121,6 +94,21 @@ class DayKitBackupService(
         "This backup was made by a newer version of DayKit " +
             "(format v$backupVersion, this version reads v$supportedVersion). Update the app to restore it.",
     )
+
+    private fun inventory(tools: JSONObject): JSONObject {
+        val result = JSONObject()
+        fun add(section: String, array: String, key: String) {
+            val rows = tools.optJSONObject(section)?.optJSONObject("payload")?.optJSONArray(array)
+            val ids = (0 until (rows?.length() ?: 0)).map { rows!!.getJSONObject(it).getString(key) }
+            check(ids.distinct().size == ids.size)
+            result.put(key, org.json.JSONArray(ids.sorted()))
+        }
+        add(BackupToolKeys.KEY_STORE, "records", "entryId")
+        add(BackupToolKeys.NOTES, "records", "noteId")
+        add(BackupToolKeys.NOTES, "images", "imageId")
+        add(BackupToolKeys.VAULT, "files", "fileId")
+        return result
+    }
 
     companion object {
         const val PAYLOAD_VERSION = 1

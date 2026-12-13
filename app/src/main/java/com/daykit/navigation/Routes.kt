@@ -46,6 +46,7 @@ object Routes {
     const val TOOL_NOTES = "tool/notes"
     const val TOOL_FILEVAULT = "tool/filevault"
     const val TOOL_FOCUS = "tool/focus"
+    const val TOOL_FOCUS_SHORTS = "tool/focus_shorts"
     const val TOOL_FOCUS_TIMER = "tool/focus_timer"
     const val TOOL_DAYFLOW = "tool/dayflow"
     const val TOOL_HABITS = "tool/habits"
@@ -58,9 +59,11 @@ object Routes {
     const val TOOL_EVENTLIGHT = "tool/eventlight"
     const val TOOL_DEVICE_MANAGER = "tool/device_manager"
     const val TOOL_CANVAS = "tool/canvas"
+    const val TOOL_WALLPAPER_STUDIO = "tool/wallpaper_studio"
     const val TOOL_NOTIFICATIONS = "tool/notifications"
 
     const val SETTINGS_SECURITY = "settings/security"
+    const val SETTINGS_HOW_SECURE = "settings/how_secure"
     const val SETTINGS_GENERAL = "settings/general"
     const val SETTINGS_HOME_LAYOUT = "settings/home_layout"
     const val SETTINGS_NOTIFICATIONS = "settings/notifications"
@@ -74,11 +77,11 @@ object Routes {
     val ALL_VALID: Set<String> = setOf(
         HOME, TODAY, CUSTOM_TAB, SETTINGS,
         TOOL_APPLOCK, TOOL_KEYSTORE, TOOL_NOTES, TOOL_FILEVAULT,
-        TOOL_FOCUS, TOOL_FOCUS_TIMER, TOOL_DAYFLOW, TOOL_HABITS,
+        TOOL_FOCUS, TOOL_FOCUS_SHORTS, TOOL_FOCUS_TIMER, TOOL_DAYFLOW, TOOL_HABITS,
         TOOL_REMINDERS, TOOL_EXPENSES, TOOL_EDITOR, TOOL_IMAGE,
         TOOL_SCANNER, TOOL_DNS, TOOL_EVENTLIGHT, TOOL_DEVICE_MANAGER,
-        TOOL_CANVAS, TOOL_NOTIFICATIONS,
-        SETTINGS_SECURITY, SETTINGS_GENERAL, SETTINGS_HOME_LAYOUT,
+        TOOL_CANVAS, TOOL_WALLPAPER_STUDIO, TOOL_NOTIFICATIONS,
+        SETTINGS_SECURITY, SETTINGS_HOW_SECURE, SETTINGS_GENERAL, SETTINGS_HOME_LAYOUT,
         SETTINGS_NOTIFICATIONS, SETTINGS_DATA, SETTINGS_BACKUP,
         SETTINGS_APPEARANCE, SETTINGS_ABOUT, SETTINGS_PRIVACY,
     )

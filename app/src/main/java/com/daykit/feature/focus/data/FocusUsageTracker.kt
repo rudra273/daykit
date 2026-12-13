@@ -198,13 +198,31 @@ object FocusUsageTracker {
     fun formatUsage(millis: Long): String {
         if (millis <= 0L) return "0m"
         val totalMinutes = millis / 60_000L
+        if (totalMinutes == 0L) return "< 1m"
+        return formatWholeMinutes(totalMinutes)
+    }
+
+    /**
+     * Formats a remaining budget in milliseconds (e.g., "26m", "1h 10m", "< 1m").
+     *
+     * Rounds partial minutes up for durations >= 1m so that `formatUsage(used)` and
+     * `formatRemaining(limit - used)` stay consistent with whole-minute limits rather
+     * than dropping a minute when both sides floor leftover seconds.
+     */
+    fun formatRemaining(millis: Long): String {
+        if (millis <= 0L) return "0m"
+        if (millis < 60_000L) return "< 1m"
+        val totalMinutes = (millis / 60_000L) + if (millis % 60_000L > 0L) 1L else 0L
+        return formatWholeMinutes(totalMinutes)
+    }
+
+    private fun formatWholeMinutes(totalMinutes: Long): String {
         val hours = totalMinutes / 60L
         val minutes = totalMinutes % 60L
         return when {
             hours > 0L && minutes > 0L -> "${hours}h ${minutes}m"
             hours > 0L -> "${hours}h"
-            minutes > 0L -> "${minutes}m"
-            else -> "< 1m"
+            else -> "${minutes}m"
         }
     }
 }

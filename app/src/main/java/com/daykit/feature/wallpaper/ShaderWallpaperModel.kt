@@ -118,6 +118,7 @@ data class ShaderWallpaperSpec(
         pageOffset: Float,
         solarProgress: Float,
     ) -> Unit,
+    val usesWeatherUniforms: Boolean = false,
 ) {
     init {
         require(palettes.isNotEmpty()) { "ShaderWallpaperSpec(${preset.id}) must define at least one palette" }
@@ -139,7 +140,7 @@ data class ShaderWallpaperSpec(
 }
 
 /**
- * Registry of all 6 studio procedural GPU AGSL live wallpaper specifications.
+ * Registry of all 8 studio procedural GPU AGSL live wallpaper specifications.
  * (Flagships Orbital Horizon and Singularity have dedicated astrophysics engines.)
  */
 object ShaderWallpaperRegistry {
@@ -164,8 +165,221 @@ object ShaderWallpaperRegistry {
     private fun angleDeg(v: Float, minDeg: Float, maxDeg: Float): String =
         "${(minDeg + (maxDeg - minDeg) * v.coerceIn(0f, 1f)).roundToInt()}°"
 
+    private fun liveWeatherOrPct(v: Float): String {
+        val c = v.coerceIn(0f, 1f)
+        return if (c <= 0.04f) "Live" else pct(c)
+    }
+
+    private fun chladniModeLabel(v: Float): String {
+        val modes = listOf("2:3", "3:5", "4:7", "3:7", "5:8")
+        val idx = (v.coerceIn(0f, 0.999f) * modes.size).toInt().coerceIn(0, modes.lastIndex)
+        return modes[idx]
+    }
+
     val allSpecs: Map<WallpaperPreset, ShaderWallpaperSpec> = linkedMapOf(
-        // 1. Nebula Forge — Cinematic 3D Volumetric Deep-Space Nebula (JWST / Cosmic Cliffs)
+        // 1. Fluted Prism — Lenticular Reeded Architectural Glass & Dispersion
+        WallpaperPreset.LIVE_FLUTED_PRISM to ShaderWallpaperSpec(
+            preset = WallpaperPreset.LIVE_FLUTED_PRISM,
+            palettes = listOf(
+                ShaderPalette(
+                    id = "smoked_amber",
+                    label = "Smoked Amber",
+                    swatchColor = 0xFFFF9838.toInt(),
+                    colorA = floatArrayOf(1.00f, 0.92f, 0.78f),
+                    colorB = floatArrayOf(0.98f, 0.54f, 0.16f),
+                    colorC = floatArrayOf(0.24f, 0.18f, 0.34f),
+                    bgColor = floatArrayOf(0.014f, 0.012f, 0.020f),
+                    isLight = false,
+                ),
+                ShaderPalette(
+                    id = "frost_studio",
+                    label = "Frost Glass",
+                    swatchColor = 0xFF9AC8FF.toInt(),
+                    colorA = floatArrayOf(1.00f, 1.00f, 1.00f),
+                    colorB = floatArrayOf(0.42f, 0.72f, 1.00f),
+                    colorC = floatArrayOf(0.86f, 0.62f, 0.96f),
+                    bgColor = floatArrayOf(0.93f, 0.95f, 0.98f),
+                    isLight = true,
+                ),
+                ShaderPalette(
+                    id = "cobalt_prism",
+                    label = "Cobalt",
+                    swatchColor = 0xFF2C8CFF.toInt(),
+                    colorA = floatArrayOf(0.88f, 0.98f, 1.00f),
+                    colorB = floatArrayOf(0.16f, 0.58f, 1.00f),
+                    colorC = floatArrayOf(0.14f, 0.12f, 0.48f),
+                    bgColor = floatArrayOf(0.008f, 0.012f, 0.032f),
+                    isLight = false,
+                ),
+                ShaderPalette(
+                    id = "champagne_rib",
+                    label = "Champagne",
+                    swatchColor = 0xFFF2D2A8.toInt(),
+                    colorA = floatArrayOf(1.00f, 0.98f, 0.94f),
+                    colorB = floatArrayOf(0.94f, 0.72f, 0.50f),
+                    colorC = floatArrayOf(0.82f, 0.66f, 0.68f),
+                    bgColor = floatArrayOf(0.96f, 0.94f, 0.90f),
+                    isLight = true,
+                ),
+                ShaderPalette(
+                    id = "neon_vapor",
+                    label = "Neon Vapor",
+                    swatchColor = 0xFFE04CFF.toInt(),
+                    colorA = floatArrayOf(0.56f, 0.98f, 1.00f),
+                    colorB = floatArrayOf(0.92f, 0.28f, 0.94f),
+                    colorC = floatArrayOf(0.16f, 0.24f, 0.72f),
+                    bgColor = floatArrayOf(0.012f, 0.008f, 0.024f),
+                    isLight = false,
+                ),
+            ),
+            params = listOf(
+                ShaderParamSpec("Ribs", "Flute Rib Density", 0.44f) { pct(it) },
+                ShaderParamSpec("Refract", "Optical Refraction", 0.58f) { pct(it) },
+                ShaderParamSpec("Prism", "RGB Dispersion", 0.64f) { pct(it) },
+                ShaderParamSpec("Speed", "Light Drift Speed", 0.38f) { speedMult(it) },
+                ShaderParamSpec("Frost", "Glass Diffusion", 0.30f) { pct(it) },
+                ShaderParamSpec("Glow", "Specular Rim Sheen", 0.62f) { pct(it) },
+            ),
+            agslSource = OpticalArchitecturalWallpapers.FLUTED_PRISM_AGSL,
+            drawFallback = OpticalArchitecturalWallpapers::drawFlutedPrismFallback,
+        ),
+
+        // 2. Chladni Plate — Acoustic Standing-Wave Sand Geometry
+        WallpaperPreset.LIVE_CHLADNI_RESONANCE to ShaderWallpaperSpec(
+            preset = WallpaperPreset.LIVE_CHLADNI_RESONANCE,
+            palettes = listOf(
+                ShaderPalette(
+                    id = "brass_plate",
+                    label = "Brass Plate",
+                    swatchColor = 0xFFF2BE52.toInt(),
+                    colorA = floatArrayOf(1.00f, 0.95f, 0.78f),
+                    colorB = floatArrayOf(0.94f, 0.68f, 0.22f),
+                    colorC = floatArrayOf(0.32f, 0.20f, 0.08f),
+                    bgColor = floatArrayOf(0.014f, 0.012f, 0.010f),
+                    isLight = false,
+                ),
+                ShaderPalette(
+                    id = "phosphor_scope",
+                    label = "Phosphor",
+                    swatchColor = 0xFF28F0A0.toInt(),
+                    colorA = floatArrayOf(0.88f, 1.00f, 0.94f),
+                    colorB = floatArrayOf(0.14f, 0.92f, 0.58f),
+                    colorC = floatArrayOf(0.04f, 0.30f, 0.22f),
+                    bgColor = floatArrayOf(0.008f, 0.018f, 0.014f),
+                    isLight = false,
+                ),
+                ShaderPalette(
+                    id = "ivory_ink",
+                    label = "Ivory Ink",
+                    swatchColor = 0xFFEFECE4.toInt(),
+                    colorA = floatArrayOf(0.88f, 0.34f, 0.18f),
+                    colorB = floatArrayOf(0.16f, 0.18f, 0.24f),
+                    colorC = floatArrayOf(0.38f, 0.40f, 0.46f),
+                    bgColor = floatArrayOf(0.95f, 0.94f, 0.90f),
+                    isLight = true,
+                ),
+                ShaderPalette(
+                    id = "laser_cyan",
+                    label = "Laser Cyan",
+                    swatchColor = 0xFF2CE4FF.toInt(),
+                    colorA = floatArrayOf(0.92f, 0.99f, 1.00f),
+                    colorB = floatArrayOf(0.14f, 0.84f, 1.00f),
+                    colorC = floatArrayOf(0.06f, 0.22f, 0.54f),
+                    bgColor = floatArrayOf(0.008f, 0.012f, 0.024f),
+                    isLight = false,
+                ),
+                ShaderPalette(
+                    id = "rose_gold",
+                    label = "Rose Gold",
+                    swatchColor = 0xFFF48BA8.toInt(),
+                    colorA = floatArrayOf(1.00f, 0.92f, 0.94f),
+                    colorB = floatArrayOf(0.94f, 0.50f, 0.64f),
+                    colorC = floatArrayOf(0.38f, 0.14f, 0.24f),
+                    bgColor = floatArrayOf(0.016f, 0.010f, 0.016f),
+                    isLight = false,
+                ),
+            ),
+            params = listOf(
+                ShaderParamSpec("Mode", "Harmonic Mode (m:n)", 0.24f) { chladniModeLabel(it) },
+                ShaderParamSpec("Detail", "Frequency Zoom", 0.46f) { scalePct(it) },
+                ShaderParamSpec("Morph", "Resonance Drift", 0.38f) { speedMult(it) },
+                ShaderParamSpec("Grain", "Sand Crispness", 0.58f) { pct(it) },
+                ShaderParamSpec("Glow", "Acoustic Aura", 0.56f) { pct(it) },
+                ShaderParamSpec("Position", "Vertical Framing", 0.50f) { offsetLabel(it) },
+            ),
+            agslSource = OpticalArchitecturalWallpapers.CHLADNI_RESONANCE_AGSL,
+            drawFallback = OpticalArchitecturalWallpapers::drawChladniResonanceFallback,
+        ),
+
+        // 3. Rain Glass — Atmospheric Raindrop Windowpane & Live Weather Bokeh
+        WallpaperPreset.LIVE_RAIN_GLASS to ShaderWallpaperSpec(
+            preset = WallpaperPreset.LIVE_RAIN_GLASS,
+            palettes = listOf(
+                ShaderPalette(
+                    id = "midnight_rain",
+                    label = "Midnight",
+                    swatchColor = 0xFF3C8CE8.toInt(),
+                    colorA = floatArrayOf(1.00f, 0.84f, 0.56f),
+                    colorB = floatArrayOf(0.24f, 0.68f, 1.00f),
+                    colorC = floatArrayOf(0.14f, 0.24f, 0.48f),
+                    bgColor = floatArrayOf(0.014f, 0.020f, 0.038f),
+                    isLight = false,
+                ),
+                ShaderPalette(
+                    id = "neon_tokyo",
+                    label = "Neon Tokyo",
+                    swatchColor = 0xFFFF3E9D.toInt(),
+                    colorA = floatArrayOf(0.32f, 0.96f, 1.00f),
+                    colorB = floatArrayOf(1.00f, 0.24f, 0.64f),
+                    colorC = floatArrayOf(0.28f, 0.16f, 0.62f),
+                    bgColor = floatArrayOf(0.016f, 0.010f, 0.032f),
+                    isLight = false,
+                ),
+                ShaderPalette(
+                    id = "amber_dusk",
+                    label = "Amber Dusk",
+                    swatchColor = 0xFFFF963C.toInt(),
+                    colorA = floatArrayOf(1.00f, 0.92f, 0.72f),
+                    colorB = floatArrayOf(1.00f, 0.52f, 0.18f),
+                    colorC = floatArrayOf(0.30f, 0.16f, 0.24f),
+                    bgColor = floatArrayOf(0.022f, 0.014f, 0.022f),
+                    isLight = false,
+                ),
+                ShaderPalette(
+                    id = "forest_mist",
+                    label = "Forest Mist",
+                    swatchColor = 0xFF34C88E.toInt(),
+                    colorA = floatArrayOf(0.86f, 1.00f, 0.92f),
+                    colorB = floatArrayOf(0.20f, 0.78f, 0.56f),
+                    colorC = floatArrayOf(0.08f, 0.28f, 0.26f),
+                    bgColor = floatArrayOf(0.010f, 0.024f, 0.022f),
+                    isLight = false,
+                ),
+                ShaderPalette(
+                    id = "morning_drizzle",
+                    label = "Morning Mist",
+                    swatchColor = 0xFFC6DDF2.toInt(),
+                    colorA = floatArrayOf(1.00f, 0.98f, 0.94f),
+                    colorB = floatArrayOf(0.56f, 0.78f, 0.98f),
+                    colorC = floatArrayOf(0.76f, 0.82f, 0.92f),
+                    bgColor = floatArrayOf(0.86f, 0.90f, 0.95f),
+                    isLight = true,
+                ),
+            ),
+            params = listOf(
+                ShaderParamSpec("Rain", "Rain / Live Weather", 0.58f) { liveWeatherOrPct(it) },
+                ShaderParamSpec("Mist", "Glass Condensation", 0.54f) { pct(it) },
+                ShaderParamSpec("Speed", "Drop Slide Speed", 0.46f) { speedMult(it) },
+                ShaderParamSpec("Wind", "Wind Streak Tilt", 0.50f) { angleDeg(it, -24f, 24f) },
+                ShaderParamSpec("Bokeh", "City Light Bokeh", 0.66f) { pct(it) },
+                ShaderParamSpec("Optics", "Droplet Refraction", 0.68f) { pct(it) },
+            ),
+            agslSource = OpticalArchitecturalWallpapers.RAIN_GLASS_AGSL,
+            drawFallback = OpticalArchitecturalWallpapers::drawRainGlassFallback,
+            usesWeatherUniforms = true,
+        ),
+
+        // 8. Nebula Forge — Cinematic 3D Volumetric Deep-Space Nebula (JWST / Cosmic Cliffs)
         WallpaperPreset.LIVE_NEBULA_FORGE to ShaderWallpaperSpec(
             preset = WallpaperPreset.LIVE_NEBULA_FORGE,
             palettes = listOf(
@@ -413,74 +627,7 @@ object ShaderWallpaperRegistry {
             drawFallback = MaterialShaderWallpapers::drawAbyssalGlowFallback,
         ),
 
-        // 9. Silk Ink — Curl-Noise Fluid Smoke
-        WallpaperPreset.LIVE_SILK_INK to ShaderWallpaperSpec(
-            preset = WallpaperPreset.LIVE_SILK_INK,
-            palettes = listOf(
-                ShaderPalette(
-                    id = "obsidian_gold",
-                    label = "Obsidian Gold",
-                    swatchColor = 0xFFEAA030.toInt(),
-                    colorA = floatArrayOf(1.00f, 0.94f, 0.78f),
-                    colorB = floatArrayOf(0.92f, 0.62f, 0.18f),
-                    colorC = floatArrayOf(0.14f, 0.16f, 0.28f),
-                    bgColor = floatArrayOf(0.014f, 0.016f, 0.024f),
-                    isLight = false,
-                ),
-                ShaderPalette(
-                    id = "ink_cyan",
-                    label = "Ink & Cyan",
-                    swatchColor = 0xFF1CC4DE.toInt(),
-                    colorA = floatArrayOf(0.84f, 0.98f, 1.00f),
-                    colorB = floatArrayOf(0.08f, 0.76f, 0.88f),
-                    colorC = floatArrayOf(0.08f, 0.18f, 0.46f),
-                    bgColor = floatArrayOf(0.010f, 0.018f, 0.036f),
-                    isLight = false,
-                ),
-                ShaderPalette(
-                    id = "sakura_light",
-                    label = "Sakura Silk",
-                    swatchColor = 0xFFF5A4BE.toInt(),
-                    colorA = floatArrayOf(1.00f, 1.00f, 1.00f),
-                    colorB = floatArrayOf(0.96f, 0.60f, 0.74f),
-                    colorC = floatArrayOf(0.68f, 0.64f, 0.94f),
-                    bgColor = floatArrayOf(0.96f, 0.94f, 0.96f),
-                    isLight = true,
-                ),
-                ShaderPalette(
-                    id = "jade_smoke",
-                    label = "Jade Smoke",
-                    swatchColor = 0xFF20B88E.toInt(),
-                    colorA = floatArrayOf(0.86f, 1.00f, 0.94f),
-                    colorB = floatArrayOf(0.12f, 0.74f, 0.56f),
-                    colorC = floatArrayOf(0.04f, 0.24f, 0.26f),
-                    bgColor = floatArrayOf(0.010f, 0.022f, 0.020f),
-                    isLight = false,
-                ),
-                ShaderPalette(
-                    id = "pearl_mono",
-                    label = "Alabaster",
-                    swatchColor = 0xFFDADEE6.toInt(),
-                    colorA = floatArrayOf(1.00f, 1.00f, 1.00f),
-                    colorB = floatArrayOf(0.72f, 0.76f, 0.84f),
-                    colorC = floatArrayOf(0.42f, 0.46f, 0.56f),
-                    bgColor = floatArrayOf(0.94f, 0.95f, 0.97f),
-                    isLight = true,
-                ),
-            ),
-            params = listOf(
-                ShaderParamSpec("Scale", "Ribbon Fold Scale", 0.50f) { scalePct(it) },
-                ShaderParamSpec("Curl", "Fluid Turbulence", 0.56f) { pct(it) },
-                ShaderParamSpec("Speed", "Silk Flow Speed", 0.42f) { speedMult(it) },
-                ShaderParamSpec("Sheen", "Metallic Edge Sheen", 0.64f) { pct(it) },
-                ShaderParamSpec("Depth", "Velvet Contrast", 0.55f) { pct(it) },
-                ShaderParamSpec("Angle", "Flow Drift Angle", 0.45f) { angleDeg(it, 0f, 360f) },
-            ),
-            agslSource = MaterialShaderWallpapers.SILK_INK_AGSL,
-            drawFallback = MaterialShaderWallpapers::drawSilkInkFallback,
-        ),
-
-        // 10. Topo Pulse — Living Elevation Contours
+        // 8. Topo Pulse — Living Elevation Contours
         WallpaperPreset.LIVE_TOPO_PULSE to ShaderWallpaperSpec(
             preset = WallpaperPreset.LIVE_TOPO_PULSE,
             palettes = listOf(
@@ -625,6 +772,9 @@ object ShaderWallpaperRenderer {
         config: ShaderWallpaperConfig? = null,
         pageOffset: Float = 0.5f,
         solarProgress: Float = 0.36f,
+        weatherIntensity: Float = 0.58f,
+        weatherWind: Float = 0.25f,
+        isNight: Boolean = false,
     ) {
         if (width <= 1f || height <= 1f) return
         val spec = ShaderWallpaperRegistry.specFor(preset) ?: return
@@ -632,12 +782,28 @@ object ShaderWallpaperRenderer {
         val palette = spec.resolvePalette(safeConfig.paletteId)
         val safePage = pageOffset.coerceIn(0f, 1f)
         val safeSolar = solarProgress.coerceIn(0f, 1f)
+        val safeWeather = weatherIntensity.coerceIn(0f, 1f)
+        val safeWind = weatherWind.coerceIn(0f, 1f)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             canvas.isHardwareAccelerated &&
             failedPresets[preset] != true
         ) {
-            if (ShaderWallpaperApi33.draw(canvas, spec, width, height, timeSeconds, safeConfig, palette, safePage, shaderPaintLocal)) {
+            if (ShaderWallpaperApi33.draw(
+                    canvas = canvas,
+                    spec = spec,
+                    width = width,
+                    height = height,
+                    timeSeconds = timeSeconds,
+                    config = safeConfig,
+                    palette = palette,
+                    pageOffset = safePage,
+                    weatherIntensity = safeWeather,
+                    weatherWind = safeWind,
+                    isNight = isNight,
+                    paintLocal = shaderPaintLocal,
+                )
+            ) {
                 return
             }
             failedPresets[preset] = true
@@ -661,6 +827,9 @@ object ShaderWallpaperRenderer {
             config: ShaderWallpaperConfig,
             palette: ShaderPalette,
             pageOffset: Float,
+            weatherIntensity: Float,
+            weatherWind: Float,
+            isNight: Boolean,
             paintLocal: ThreadLocal<Paint>,
         ): Boolean {
             return try {
@@ -684,6 +853,11 @@ object ShaderWallpaperRenderer {
                 shader.setFloatUniform("uColorC", palette.colorC[0], palette.colorC[1], palette.colorC[2])
                 shader.setFloatUniform("uBgColor", palette.bgColor[0], palette.bgColor[1], palette.bgColor[2])
                 shader.setFloatUniform("uIsLight", if (palette.isLight) 1f else 0f)
+                if (spec.usesWeatherUniforms) {
+                    shader.setFloatUniform("uWeatherIntensity", weatherIntensity)
+                    shader.setFloatUniform("uWeatherWind", weatherWind)
+                    shader.setFloatUniform("uIsNight", if (isNight) 1f else 0f)
+                }
 
                 val paint = paintLocal.get()!!
                 paint.shader = shader

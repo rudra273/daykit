@@ -123,6 +123,18 @@ object AppPreferences {
     const val KEY_HOME_TOOL_ORDER = "home_tool_order"
     const val KEY_HOME_CARD_SIZE = "home_card_size"
     const val KEY_HOME_COLUMNS = "home_columns"
+    const val KEY_HOME_SHOW_BANNERS = "home_show_banners"
+    const val KEY_KEYSTORE_INTRO_SEEN = "keystore_intro_seen"
+    const val KEY_UTILS_TOUR_COMPLETED = "utils_tour_completed_v2"
+    const val KEY_TOUR_BANNER_DISMISSED = "tour_banner_dismissed_v2"
+    const val KEY_DISMISSED_HOME_BANNERS = "dismissed_home_banners_v2"
+    const val KEY_USED_TOOL_ROUTES = "used_tool_routes"
+    const val KEY_DEVICE_MANAGER_FOLDER_URI = "device_manager_folder_uri"
+    const val KEY_DEVICE_MANAGER_FOLDER_NAME = "device_manager_folder_name"
+    const val KEY_DNS_CUSTOM_HOSTS = "dns_custom_hosts"
+    const val KEY_EDITOR_RECENT_FILES = "editor_recent_files"
+    const val KEY_EDITOR_FONT_SIZE = "editor_font_size"
+    const val KEY_EDITOR_FONT_FAMILY = "editor_font_family"
 
     /** Existing data was entered in rupees, so INR stays the default rather than the locale's. */
     const val DEFAULT_CURRENCY = "INR"
@@ -270,12 +282,110 @@ object AppPreferences {
         get() = HomeColumns.sanitize(prefs?.getInt(KEY_HOME_COLUMNS, HomeColumns.DEFAULT) ?: HomeColumns.DEFAULT)
         set(value) = edit { putInt(KEY_HOME_COLUMNS, HomeColumns.sanitize(value)) }
 
+    var homeShowBanners: Boolean
+        get() = prefs?.getBoolean(KEY_HOME_SHOW_BANNERS, true) ?: true
+        set(value) = edit { putBoolean(KEY_HOME_SHOW_BANNERS, value) }
+
     fun resetHomeLayout() = edit {
         remove(KEY_HOME_HIDDEN_TOOLS)
         remove(KEY_HOME_TOOL_ORDER)
         remove(KEY_HOME_CARD_SIZE)
         remove(KEY_HOME_COLUMNS)
+        remove(KEY_HOME_SHOW_BANNERS)
     }
+
+    // ── Onboarding tips, Tour & Discovery banners ──
+
+    /** True once the user saw or dismissed the first-time security intro in Key Store. */
+    var keyStoreIntroSeen: Boolean
+        get() = prefs?.getBoolean(KEY_KEYSTORE_INTRO_SEEN, false) ?: false
+        set(value) = edit { putBoolean(KEY_KEYSTORE_INTRO_SEEN, value) }
+
+    /** True once the user completed or skipped the interactive Tour of Utils. */
+    var utilsTourCompleted: Boolean
+        get() = prefs?.getBoolean(KEY_UTILS_TOUR_COMPLETED, false) ?: false
+        set(value) = edit { putBoolean(KEY_UTILS_TOUR_COMPLETED, value) }
+
+    /** True once the user dismissed the Home Tour guide banner. */
+    var tourBannerDismissed: Boolean
+        get() = prefs?.getBoolean(KEY_TOUR_BANNER_DISMISSED, false) ?: false
+        set(value) = edit { putBoolean(KEY_TOUR_BANNER_DISMISSED, value) }
+
+    /** IDs of Home feature banners the user explicitly dismissed or skipped. */
+    var dismissedHomeBanners: Set<String>
+        get() = prefs?.getStringSet(KEY_DISMISSED_HOME_BANNERS, null)?.toSet() ?: emptySet()
+        set(value) = edit { putStringSet(KEY_DISMISSED_HOME_BANNERS, value.toSet()) }
+
+    fun dismissHomeBanner(bannerId: String) {
+        val next = dismissedHomeBanners + bannerId
+        dismissedHomeBanners = next
+    }
+
+    /** Tool routes the user has opened (used alongside real DB counts for dynamic Home banners). */
+    var usedToolRoutes: Set<String>
+        get() = prefs?.getStringSet(KEY_USED_TOOL_ROUTES, null)?.toSet() ?: emptySet()
+        set(value) = edit { putStringSet(KEY_USED_TOOL_ROUTES, value.toSet()) }
+
+    fun markToolUsed(route: String) {
+        if (route in usedToolRoutes) return
+        usedToolRoutes = usedToolRoutes + route
+    }
+
+    /** Restores dismissed Home spotlight tips and the Tour guide card. */
+    fun resetHomeDiscoveryBanners() = edit {
+        remove(KEY_UTILS_TOUR_COMPLETED)
+        remove(KEY_TOUR_BANNER_DISMISSED)
+        remove(KEY_DISMISSED_HOME_BANNERS)
+    }
+
+    // ── Device Manager ──
+
+    /** Persisted SAF tree URI for the last scanned folder in Device Manager. */
+    var deviceManagerFolderUri: String?
+        get() = prefs?.getString(KEY_DEVICE_MANAGER_FOLDER_URI, null)?.takeIf { it.isNotBlank() }
+        set(value) = edit {
+            if (value.isNullOrBlank()) remove(KEY_DEVICE_MANAGER_FOLDER_URI)
+            else putString(KEY_DEVICE_MANAGER_FOLDER_URI, value)
+        }
+
+    var deviceManagerFolderName: String?
+        get() = prefs?.getString(KEY_DEVICE_MANAGER_FOLDER_NAME, null)?.takeIf { it.isNotBlank() }
+        set(value) = edit {
+            if (value.isNullOrBlank()) remove(KEY_DEVICE_MANAGER_FOLDER_NAME)
+            else putString(KEY_DEVICE_MANAGER_FOLDER_NAME, value)
+        }
+
+    fun clearDeviceManagerFolder() = edit {
+        remove(KEY_DEVICE_MANAGER_FOLDER_URI)
+        remove(KEY_DEVICE_MANAGER_FOLDER_NAME)
+    }
+
+    // ── DNS Manager ──
+
+    /** JSON-encoded list of user-bookmarked Private DNS hostnames. */
+    var dnsCustomHostsJson: String
+        get() = prefs?.getString(KEY_DNS_CUSTOM_HOSTS, null).orEmpty()
+        set(value) = edit {
+            if (value.isBlank()) remove(KEY_DNS_CUSTOM_HOSTS)
+            else putString(KEY_DNS_CUSTOM_HOSTS, value)
+        }
+
+    // ── Editor ──
+
+    var editorRecentFilesJson: String
+        get() = prefs?.getString(KEY_EDITOR_RECENT_FILES, null).orEmpty()
+        set(value) = edit {
+            if (value.isBlank()) remove(KEY_EDITOR_RECENT_FILES)
+            else putString(KEY_EDITOR_RECENT_FILES, value)
+        }
+
+    var editorFontSizeName: String
+        get() = prefs?.getString(KEY_EDITOR_FONT_SIZE, null).orEmpty()
+        set(value) = edit { putString(KEY_EDITOR_FONT_SIZE, value) }
+
+    var editorFontFamilyName: String
+        get() = prefs?.getString(KEY_EDITOR_FONT_FAMILY, null).orEmpty()
+        set(value) = edit { putString(KEY_EDITOR_FONT_FAMILY, value) }
 
     /**
      * Compose state for [read] that updates whenever one of [keys] changes,

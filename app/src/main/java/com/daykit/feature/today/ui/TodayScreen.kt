@@ -289,7 +289,7 @@ fun TodayScreen(
                         Triple(accents.green, "Habits", if (buildHabits.isEmpty()) "—" else "$habitsDone/${buildHabits.size}"),
                         Triple(
                             FocusMode.DailyLimit.accent, "Screen time",
-                            if (hasBudget) "${FocusUsageTracker.formatUsage(budgetMillis - usedMillis)} left" else "—",
+                            if (hasBudget) "${FocusUsageTracker.formatRemaining(budgetMillis - usedMillis)} left" else "—",
                         ),
                         Triple(accents.orange, "Reminders", if (reminderTotal == 0) "—" else "$clearedToday/$reminderTotal"),
                     ),
@@ -974,7 +974,7 @@ private fun LimitRow(limit: FocusAppLimit, app: InstalledApp?, usedMillis: Long)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Text(
-                    if (exceeded) "Locked till midnight" else "${FocusUsageTracker.formatUsage((limitMillis - usedMillis).coerceAtLeast(0L))} left",
+                    if (exceeded) "Locked till midnight" else "${FocusUsageTracker.formatRemaining((limitMillis - usedMillis).coerceAtLeast(0L))} left",
                     style = MaterialTheme.typography.labelMedium,
                     color = color,
                 )

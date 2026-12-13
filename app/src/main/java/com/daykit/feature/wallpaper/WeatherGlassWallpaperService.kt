@@ -131,6 +131,7 @@ class WeatherGlassWallpaperService : WallpaperService() {
         private var wallpaperDim: Float = WeatherPrefs.wallpaperDim(applicationContext)
         private var widgetSlots: List<WallpaperWidgetSlot> = WallpaperLayoutPrefs.loadSlots(applicationContext)
         private var activePreset: WallpaperPreset? = WallpaperPreset.fromId(WeatherPrefs.wallpaperPresetId(applicationContext))
+        private var velvetEffects = VelvetEffect.load(applicationContext)
         private var blackHoleConfig: BlackHoleConfig = BlackHolePrefs.load(applicationContext)
         private var orbitalConfig: OrbitalHorizonConfig = OrbitalHorizonPrefs.load(applicationContext)
         private var shaderConfigs: Map<WallpaperPreset, ShaderWallpaperConfig> = ShaderWallpaperPrefs.loadAll(applicationContext)
@@ -359,7 +360,7 @@ class WeatherGlassWallpaperService : WallpaperService() {
         private fun needsContinuousFrames(): Boolean {
             if (isReduceMotionEnabled()) return false
             if (powerManager?.isInteractive == false) return false
-            if (activePreset?.isLive == true) return true
+            if (activePreset?.isLive == true && (activePreset != WallpaperPreset.LIVE_VELVET || velvetEffects.isNotEmpty())) return true
             return widgetSlots.any { it.type == DailyWidgetType.GLASS_WEATHER }
         }
 
@@ -389,6 +390,7 @@ class WeatherGlassWallpaperService : WallpaperService() {
             mainHandler.removeCallbacks(staticTickRunnable)
             if (!visible || needsContinuousFrames()) return
             val hasTimeSensitiveWidget = (activePreset == WallpaperPreset.LIVE_ORBITAL_HORIZON && orbitalConfig.syncWithTime) ||
+                activePreset == WallpaperPreset.LIVE_RAIN_GLASS ||
                 widgetSlots.any {
                     it.type == DailyWidgetType.RADIAL_DIAL_CLOCK ||
                         it.type == DailyWidgetType.LIQUID_GLASS_CLOCK ||
@@ -412,13 +414,17 @@ class WeatherGlassWallpaperService : WallpaperService() {
             wallpaperDim = WeatherPrefs.wallpaperDim(applicationContext)
             widgetSlots = WallpaperLayoutPrefs.loadSlots(applicationContext)
             activePreset = WallpaperPreset.fromId(WeatherPrefs.wallpaperPresetId(applicationContext))
+            velvetEffects = VelvetEffect.load(applicationContext)
             blackHoleConfig = BlackHolePrefs.load(applicationContext)
             orbitalConfig = OrbitalHorizonPrefs.load(applicationContext)
             shaderConfigs = ShaderWallpaperPrefs.loadAll(applicationContext)
             reloadWallpaperPhotoAsync(force = false)
             refreshWidgetDataIfNeeded(System.currentTimeMillis())
             updateWeatherSyncUse(
-                !isPreview && widgetSlots.any { it.type == DailyWidgetType.GLASS_WEATHER || it.type == DailyWidgetType.SOLAR_ARC },
+                !isPreview && (
+                    activePreset == WallpaperPreset.LIVE_RAIN_GLASS ||
+                        widgetSlots.any { it.type == DailyWidgetType.GLASS_WEATHER || it.type == DailyWidgetType.SOLAR_ARC }
+                    ),
             )
             if (visible) {
                 startAppropriateLoop()
@@ -575,7 +581,12 @@ class WeatherGlassWallpaperService : WallpaperService() {
                         preset = preset!!,
                         width = w,
                         height = h,
-                        timeSeconds = if (reduceMotion) 1.8f else elapsedSeconds,
+                        timeSeconds = when {
+                            !reduceMotion -> elapsedSeconds
+                            preset == WallpaperPreset.LIVE_VELVET -> 0f
+                            else -> 1.8f
+                        },
+                        velvetEffects = velvetEffects,
                         blackHoleConfig = blackHoleConfig,
                         orbitalConfig = orbitalConfig,
                         shaderConfig = shaderConfigs[preset],
@@ -586,6 +597,9 @@ class WeatherGlassWallpaperService : WallpaperService() {
                         weatherLon = if (snapshot.isLiveSynced) snapshot.longitude else null,
                         weatherCity = if (snapshot.isLiveSynced) snapshot.city else null,
                         context = applicationContext,
+                        weatherIntensity = t,
+                        weatherWind = wind,
+                        isNight = isNightCached(nowMillis),
                     )
                 }
                 photo != null && !photo.isRecycled -> {

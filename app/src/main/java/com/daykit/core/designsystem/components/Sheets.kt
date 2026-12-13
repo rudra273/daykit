@@ -1,6 +1,8 @@
 package com.daykit.core.designsystem.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -24,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,7 +44,7 @@ import com.daykit.core.designsystem.extendedColors
  * slim iOS-proportioned drag indicator, and subtle top specular hairline in Dark Mode.
  * Always solid: dense content (forms, lists) reads best on an opaque sheet.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun AppBottomSheet(
     onDismissRequest: () -> Unit,
@@ -86,13 +89,16 @@ fun AppBottomSheet(
         },
         contentWindowInsets = { WindowInsets.navigationBars },
     ) {
+        val bringIntoViewSpec = rememberKeyboardBringIntoViewSpec()
         SolidSurface(page = sheetContainer) {
-            Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .imePadding(),
-                content = content,
-            )
+            CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoViewSpec) {
+                Column(
+                    modifier = Modifier
+                        .imePadding()
+                        .verticalScroll(rememberScrollState()),
+                    content = content,
+                )
+            }
         }
     }
 }

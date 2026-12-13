@@ -9,6 +9,10 @@ class AppLockRepository(
 ) {
     private val lockedRecords = MutableStateFlow(lockedPackageCache.getRecords().orEmpty())
 
+    internal fun reloadSelections() {
+        lockedRecords.value = lockedPackageCache.getRecords().orEmpty()
+    }
+
     fun observeLockedApps(): Flow<List<LockedApp>> {
         return lockedRecords.map { records -> records.toLockedApps() }
     }

@@ -23,11 +23,16 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Schedule
@@ -112,8 +117,13 @@ fun FocusScheduleEditorPage(
 
     val canSave = groupId != null && daysMask != 0
 
-    Scaffold(containerColor = MaterialTheme.colorScheme.background) { innerPadding ->
-        Column(modifier = Modifier.fillMaxSize()) {
+    @Suppress("UnusedMaterial3ScaffoldPaddingParameter") // AppTopBar handles statusBars; Column handles navBars + IME
+    Scaffold(containerColor = MaterialTheme.colorScheme.background) { _ ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+        ) {
             AppTopBar(
                 title = if (existing == null) "New routine" else "Edit routine",
                 onBack = onDismiss,
@@ -273,7 +283,7 @@ fun FocusScheduleEditorPage(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = Spacing.lg)
-                    .padding(bottom = innerPadding.calculateBottomPadding() + Spacing.md, top = Spacing.sm),
+                    .padding(bottom = Spacing.md, top = Spacing.sm),
             ) {
                 SecondaryButton(
                     text = "Cancel",

@@ -178,7 +178,7 @@ fun SegmentedControl(
 }
 
 /**
- * Compact Apple-style "BETA" pill badge for experimental tools (Canvas, Image Tool).
+ * Compact Apple-style "BETA" pill badge for experimental tools (e.g. Image Tool).
  */
 @Composable
 fun BetaBadge(modifier: Modifier = Modifier) {

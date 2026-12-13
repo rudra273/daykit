@@ -82,8 +82,10 @@ class AndroidKeyStoreCrypto(
         }.getOrNull()
     }
 
-    private fun getOrCreateKey(): SecretKey {
-        existingKey()?.let { return it }
+    @Synchronized private fun getOrCreateKey(): SecretKey {
+        // A provider error must never be treated as permission to overwrite an alias.
+        (keyStore.getKey(keyAlias, null) as? SecretKey)?.let { return it }
+        check(!keyStore.containsAlias(keyAlias))
 
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val spec = KeyGenParameterSpec.Builder(

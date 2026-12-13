@@ -14,10 +14,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -30,7 +32,10 @@ import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -87,9 +92,9 @@ private fun OnboardingScaffold(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
                 .windowInsetsPadding(WindowInsets.statusBars)
-                .windowInsetsPadding(WindowInsets.navigationBars)
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = Spacing.xl, vertical = Spacing.xl),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -136,15 +141,17 @@ private fun OnboardingScaffold(
 
 @Composable
 fun SetupCredentialScreen(
-    onCredentialReady: (secret: String, kind: CredentialKind) -> Unit,
+    onCredentialReady: (String, CredentialKind, (String) -> Unit) -> Unit,
 ) {
     HideOverlayWindows()
     // Two-phase flow: enter, then confirm.
     var kind by remember { mutableStateOf(CredentialKind.Pin) }
+    var length by remember { mutableStateOf(CredentialRepository.RECOMMENDED_PIN_LENGTH) }
     var firstPin by remember { mutableStateOf<String?>(null) }
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
+    var declarationAccepted by remember { mutableStateOf(false) }
 
     val confirming = firstPin != null
     val label = kind.label
@@ -154,9 +161,9 @@ fun SetupCredentialScreen(
         kind == CredentialKind.Pin ->
             "Choose a ${CredentialRepository.MIN_PIN_LENGTH}–${CredentialRepository.MAX_PIN_LENGTH} digit PIN to secure DayKit"
         else -> "Choose a password of at least ${CredentialRepository.MIN_PASSWORD_LENGTH} characters, " +
-            "mixing letters with numbers or symbols. It is much harder to guess than a PIN."
+            "using several unrelated words."
     }
-    val validationError = CredentialRepository.newCredentialError(pin, kind)
+    val validationError = CredentialRepository.newCredentialError(pin, kind, length)
 
     fun submit() {
         if (saving) return
@@ -167,13 +174,16 @@ fun SetupCredentialScreen(
             }
             firstPin = pin
             pin = ""
+        } else if (!declarationAccepted) {
+            error = "Please confirm you understand the master key warning below"
         } else if (pin == firstPin) {
             saving = true
-            onCredentialReady(pin, kind)
+            onCredentialReady(pin, kind) { saving = false; error = it; firstPin = null; pin = ""; declarationAccepted = false }
         } else {
             error = if (kind == CredentialKind.Pin) "PINs do not match" else "Passwords do not match"
             pin = ""
             firstPin = null
+            declarationAccepted = false
         }
     }
 
@@ -185,19 +195,24 @@ fun SetupCredentialScreen(
             headline = when {
                 confirming && kind == CredentialKind.Pin -> "Confirm PIN"
                 confirming -> "Confirm password"
-                kind == CredentialKind.Pin -> "Create PIN"
-                else -> "Create password"
+                kind == CredentialKind.Pin -> "Create master PIN"
+                else -> "Create master password"
             },
             subtitle = subtitle,
         ) {
-            Spacer(Modifier.height(Spacing.sm))
+            if (!confirming) {
+                MasterKeyDeclarationCard(credentialLabel = label)
+                Spacer(Modifier.height(Spacing.lg))
+            } else {
+                Spacer(Modifier.height(Spacing.sm))
+            }
             if (kind == CredentialKind.Pin) {
-                val targetDots = if (confirming) {
-                    (firstPin?.length ?: CredentialRepository.MIN_PIN_LENGTH)
-                        .coerceIn(CredentialRepository.MIN_PIN_LENGTH, CredentialRepository.MAX_PIN_LENGTH)
-                } else {
-                    pin.length.coerceIn(CredentialRepository.MIN_PIN_LENGTH, CredentialRepository.MAX_PIN_LENGTH)
+                if (!confirming) com.daykit.feature.settings.ui.PinLengthPicker(length) {
+                    length = it
+                    pin = ""
+                    error = null
                 }
+                val targetDots = length
                 PinDots(
                     length = targetDots,
                     filledCount = pin.length.coerceAtMost(targetDots),
@@ -206,16 +221,16 @@ fun SetupCredentialScreen(
                 if (!confirming && pin.length >= CredentialRepository.MIN_PIN_LENGTH) {
                     Spacer(Modifier.height(Spacing.xs))
                     Text(
-                        text = "${pin.length} of ${CredentialRepository.MAX_PIN_LENGTH} digits",
+                        text = "${pin.length} of $length digits",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.extendedColors.textMuted,
                     )
                 }
-                Spacer(Modifier.height(Spacing.xxl))
+                Spacer(Modifier.height(Spacing.xl))
                 PinPad(
                     onDigit = { d ->
                         if (!saving) {
-                            pin = CredentialRepository.sanitize(pin + d, kind)
+                            pin = CredentialRepository.sanitize(pin + d, kind).take(length)
                             error = null
                         }
                     },
@@ -236,17 +251,30 @@ fun SetupCredentialScreen(
                         imeAction = ImeAction.Done,
                         autoCorrectEnabled = false,
                     ),
-                    keyboardActions = KeyboardActions(onDone = { if (pin.isNotEmpty()) submit() }),
+                    keyboardActions = KeyboardActions(onDone = {
+                        if (pin.isNotEmpty() && (!confirming || declarationAccepted)) submit()
+                    }),
                 )
             }
-            Spacer(Modifier.height(Spacing.xl))
+            if (confirming) {
+                Spacer(Modifier.height(Spacing.lg))
+                MasterKeyAcknowledgeCard(
+                    credentialLabel = label,
+                    checked = declarationAccepted,
+                    onCheckedChange = {
+                        declarationAccepted = it
+                        error = null
+                    },
+                )
+            }
+            Spacer(Modifier.height(Spacing.lg))
             PrimaryButton(
                 text = when {
                     saving -> "Setting up…"
-                    confirming -> "Confirm"
+                    confirming -> "Confirm & create key"
                     else -> "Continue"
                 },
-                enabled = !saving && if (confirming) pin.isNotEmpty() else validationError == null,
+                enabled = !saving && if (confirming) pin.isNotEmpty() && declarationAccepted else pin.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth(),
                 onClick = ::submit,
             )
@@ -255,7 +283,12 @@ fun SetupCredentialScreen(
                 SecondaryButton(
                     text = "Start over",
                     modifier = Modifier.fillMaxWidth(),
-                    onClick = { firstPin = null; pin = ""; error = null },
+                    onClick = {
+                        firstPin = null
+                        pin = ""
+                        error = null
+                        declarationAccepted = false
+                    },
                 )
             } else {
                 AppTextButton(
@@ -267,6 +300,72 @@ fun SetupCredentialScreen(
                     },
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun MasterKeyDeclarationCard(credentialLabel: String) {
+    val warning = MaterialTheme.extendedColors.warning
+    AppCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(Spacing.md),
+    ) {
+        Row(verticalAlignment = Alignment.Top) {
+            Icon(
+                imageVector = Icons.Rounded.WarningAmber,
+                contentDescription = null,
+                tint = warning,
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(20.dp),
+            )
+            Spacer(Modifier.width(Spacing.sm))
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Important: Cannot be recovered if forgotten",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "DayKit encrypts your vault locally and never stores your master $credentialLabel. " +
+                        "If you forget it, no one can recover it. You can reset DayKit in Settings to start over, " +
+                        "which permanently erases local data.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.extendedColors.textMuted,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MasterKeyAcknowledgeCard(
+    credentialLabel: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    AppCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = Spacing.sm),
+        onClick = { onCheckedChange(!checked) },
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                colors = CheckboxDefaults.colors(
+                    checkedColor = MaterialTheme.colorScheme.primary,
+                ),
+            )
+            Spacer(Modifier.width(Spacing.xs))
+            Text(
+                text = "I understand I cannot recover a forgotten master $credentialLabel. " +
+                    "Resetting DayKit is possible in Settings (clears local data).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f).padding(end = Spacing.xs),
+            )
         }
     }
 }

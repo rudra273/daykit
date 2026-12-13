@@ -207,17 +207,10 @@ internal fun OrbitalHorizonControlsPanel(
                 )
             }
 
-            // Live Time Sync toggle pill
-            val liveBg = if (config.syncWithTime) {
-                Color(0xFF19C37D).copy(alpha = 0.18f)
-            } else {
-                MaterialTheme.extendedColors.inputField
-            }
-            val liveBorder = if (config.syncWithTime) {
-                Color(0xFF2CE294)
-            } else {
-                MaterialTheme.extendedColors.divider
-            }
+            // Live Time Sync toggle pill (semantic WCAG AA success colors in Light & Dark)
+            val ext = MaterialTheme.extendedColors
+            val liveBg = if (config.syncWithTime) ext.successContainer else ext.inputField
+            val liveBorder = if (config.syncWithTime) ext.success else ext.divider
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
@@ -240,13 +233,13 @@ internal fun OrbitalHorizonControlsPanel(
                         modifier = Modifier
                             .size(7.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF34F0A0)),
+                            .background(ext.success),
                     )
                 } else {
                     Icon(
                         imageVector = Icons.Rounded.Schedule,
                         contentDescription = null,
-                        tint = MaterialTheme.extendedColors.textMuted,
+                        tint = ext.textMuted,
                         modifier = Modifier.size(12.dp),
                     )
                 }
@@ -254,7 +247,7 @@ internal fun OrbitalHorizonControlsPanel(
                     text = if (config.syncWithTime) "Live Sync" else "Sync Time",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (config.syncWithTime) Color(0xFF34F0A0) else MaterialTheme.colorScheme.onSurface,
+                    color = if (config.syncWithTime) ext.success else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                 )
             }

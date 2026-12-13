@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit
  */
 object SensitiveClipboard {
     private const val WORK_NAME = "sensitive-clipboard-clear"
+    private const val MARKER = "daykit.copy.id"
     private const val GENERIC_LABEL = "DayKit"
     private val mainHandler = Handler(Looper.getMainLooper())
     private var scheduledClear: Runnable? = null
@@ -38,10 +39,12 @@ object SensitiveClipboard {
     private var clearAtElapsedMillis: Long = 0L
 
     @Suppress("UNUSED_PARAMETER")
-    fun copy(context: Context, label: String, value: String) {
+    fun copy(context: Context, label: String, value: String, highRisk: Boolean = false) {
         val appContext = context.applicationContext
+        val id = java.util.UUID.randomUUID().toString()
         val clip = ClipData.newPlainText(GENERIC_LABEL, value).apply {
             description.extras = PersistableBundle().apply {
+                putString(MARKER, id)
                 putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
             }
         }
@@ -51,7 +54,10 @@ object SensitiveClipboard {
         scheduledClear = null
 
         val workManager = WorkManager.getInstance(appContext)
-        val seconds = AppPreferences.clipboardClearSeconds
+        val selected = AppPreferences.clipboardClearSeconds
+        val seconds = if (highRisk && selected !in 1..15) 15 else selected
+        val state = appContext.getSharedPreferences(WORK_NAME, Context.MODE_PRIVATE)
+        state.edit().clear().apply()
         if (seconds <= 0) {
             clearAtElapsedMillis = 0L
             workManager.cancelUniqueWork(WORK_NAME)
@@ -59,10 +65,11 @@ object SensitiveClipboard {
         }
         val delayMillis = seconds * 1000L
         val deadline = SystemClock.elapsedRealtime() + delayMillis
+        state.edit().putString(MARKER, id).putLong("deadline", deadline).apply()
         clearAtElapsedMillis = deadline
         val clearRunnable = Runnable {
             if (clearAtElapsedMillis == deadline) {
-                clearNow(appContext)
+                clearNow(appContext, id)
             }
         }
         scheduledClear = clearRunnable
@@ -72,6 +79,7 @@ object SensitiveClipboard {
             WORK_NAME,
             ExistingWorkPolicy.REPLACE,
             OneTimeWorkRequestBuilder<ClearWorker>()
+                .setInputData(androidx.work.workDataOf(MARKER to id))
                 .setInitialDelay(seconds.toLong(), TimeUnit.SECONDS)
                 .build(),
         )
@@ -79,22 +87,31 @@ object SensitiveClipboard {
 
     /** Clears the clipboard when DayKit regains focus if a pending clear deadline already elapsed. */
     fun clearIfExpired(context: Context) {
-        val deadline = clearAtElapsedMillis
-        if (deadline > 0L && SystemClock.elapsedRealtime() >= deadline) {
-            clearNow(context.applicationContext)
-        }
+        clearNow(context.applicationContext, null)
     }
 
-    private fun clearNow(appContext: Context) {
-        clearAtElapsedMillis = 0L
-        scheduledClear?.let(mainHandler::removeCallbacks)
-        scheduledClear = null
-        runCatching { appContext.getSystemService(ClipboardManager::class.java)?.clearPrimaryClip() }
+    private fun clearNow(context: Context, expected: String?) {
+        val state = context.getSharedPreferences(WORK_NAME, Context.MODE_PRIVATE)
+        val id = state.getString(MARKER, null) ?: return
+        if (expected != null && id != expected) return
+        if (SystemClock.elapsedRealtime() < state.getLong("deadline", 0)) return
+        val manager = context.getSystemService(ClipboardManager::class.java) ?: return
+        runCatching {
+            val description = manager.primaryClipDescription ?: return
+            if (description.extras?.getString(MARKER) == id) {
+                manager.clearPrimaryClip()
+                if (manager.primaryClipDescription?.extras?.getString(MARKER) == id) return
+            }
+            state.edit().clear().apply()
+            clearAtElapsedMillis = 0L
+            scheduledClear?.let(mainHandler::removeCallbacks)
+            scheduledClear = null
+        }
     }
 
     class ClearWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
         override suspend fun doWork(): Result {
-            clearNow(applicationContext)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { clearNow(applicationContext, inputData.getString(MARKER)) }
             return Result.success()
         }
     }

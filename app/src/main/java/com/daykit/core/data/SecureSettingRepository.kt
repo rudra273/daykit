@@ -1,9 +1,10 @@
 package com.daykit.core.data
 
 import com.daykit.core.security.CipherPayload
-import com.daykit.core.security.SensitiveValueCipher
+import com.daykit.core.security.ValueCipher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -13,7 +14,7 @@ import kotlinx.coroutines.withContext
 
 class SecureSettingRepository(
     private val dao: SecureSettingDao,
-    private val cipher: SensitiveValueCipher,
+    private val cipher: ValueCipher,
     private val flagCache: SettingFlagCache,
 ) {
     suspend fun getBoolean(key: String): Boolean? = withContext(Dispatchers.Default) {
@@ -56,6 +57,14 @@ class SecureSettingRepository(
             .flowOn(Dispatchers.Default)
     }
 
+    // Only an explicit encrypted opt-out can skip the gate. Ignore the startup flag cache.
+    fun observeKeyStoreLock(): Flow<Boolean> = observeString(KEY_STORE_LOCK)
+        .map { it != "false" }
+        .catch { emit(true) }
+        .distinctUntilChanged()
+
+    suspend fun setKeyStoreLock(enabled: Boolean) = putString(KEY_STORE_LOCK, enabled.toString())
+
     suspend fun putBoolean(key: String, value: Boolean) {
         putString(key, value.toString())
         flagCache.put(key, value)
@@ -91,6 +100,7 @@ class SecureSettingRepository(
     }
 
     companion object {
+        private const val KEY_STORE_LOCK = "privacy.key_store_lock"
         const val KEY_BIOMETRIC_ENABLED = "app_lock.biometric_enabled"
         /**
          * Legacy location of the backup password, under the always-available
@@ -116,7 +126,6 @@ class SecureSettingRepository(
         const val KEY_BACKUP_INCLUDE_VAULT = "backup.include.vault"
         const val KEY_BACKUP_INCLUDE_REMINDERS = "backup.include.reminders"
         const val KEY_BACKUP_INCLUDE_APP_LOCK = "backup.include.app_lock"
-        const val KEY_BACKUP_INCLUDE_EVENT_LIGHT = "backup.include.event_light"
         const val KEY_BACKUP_INCLUDE_APP_PREFERENCES = "backup.include.app_preferences"
         const val KEY_SCREENSHOT_PROTECTION = "privacy.screenshot_protection"
         /**

@@ -40,6 +40,7 @@ fun ToolUnlockScreen(
     onPinChange: (String) -> Unit,
     onUnlock: () -> Unit,
     onBiometric: () -> Unit,
+    onForgotCredential: (() -> Unit)? = null,
 ) {
     BackHandler(onBack = onBack)
 
@@ -67,6 +68,7 @@ fun ToolUnlockScreen(
                     onBiometric = if (biometricEnabled) onBiometric else null,
                     credentialKind = credentialKind,
                     onTextChange = { onPinChange(CredentialRepository.sanitize(it, credentialKind)) },
+                    onForgotCredential = onForgotCredential,
                 )
             }
         }

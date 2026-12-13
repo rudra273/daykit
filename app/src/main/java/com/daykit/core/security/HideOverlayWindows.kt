@@ -58,3 +58,14 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is ContextWrapper -> baseContext.findActivity()
     else -> null
 }
+
+@Composable
+fun SensitiveScreen(keys: SensitiveKeyManager) {
+    HideOverlayWindows()
+    val window = LocalContext.current.findActivity()?.window ?: return
+    DisposableEffect(keys, window) {
+        keys.sensitiveScreens++
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { keys.sensitiveScreens-- }
+    }
+}

@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -59,6 +60,7 @@ private data class SettingsSearchHit(val label: String, val link: SettingsLink)
 fun SettingsScreen(
     bottomBarPadding: PaddingValues,
     onOpenSecurity: () -> Unit,
+    onOpenHowSecure: () -> Unit,
     onOpenGeneral: () -> Unit,
     onOpenHomeLayout: () -> Unit,
     onOpenNotifications: () -> Unit,
@@ -77,8 +79,17 @@ fun SettingsScreen(
                     "Change Master PIN or Password", "Fingerprint Unlock", "Auto-Lock", "Screenshot Protection",
                     "Hide in Recents", "Clear Copied Secrets", "Clipboard", "Re-lock Locked Apps",
                     "Uninstall Protection", "Anti-theft Protection", "Failed Unlock Attempts",
+                    "Reset DayKit", "Forgot Master PIN",
                 ),
                 Icons.Rounded.Shield, accents.indigo, onOpenSecurity,
+            ),
+            SettingsLink(
+                "How Secure Is DayKit?",
+                listOf(
+                    "Encryption", "AES-256", "Argon2id", "SQLCipher", "StrongBox", "Hardware binding",
+                    "Master key", "Zero-knowledge", "Hackable", "Google account", "Forgot key",
+                ),
+                Icons.Rounded.VerifiedUser, accents.green, onOpenHowSecure,
             ),
         ),
         "Preferences" to listOf(
@@ -88,7 +99,7 @@ fun SettingsScreen(
                 Icons.Rounded.Tune, accents.blue, onOpenGeneral,
             ),
             SettingsLink("Appearance", listOf("Theme", "Dark mode", "Haptic feedback"), Icons.Rounded.Palette, accents.orange, onOpenAppearance),
-            SettingsLink("Home Screen", listOf("Show tools", "Hide tools", "Reorder tools", "Card size", "Columns"), Icons.Rounded.GridView, accents.green, onOpenHomeLayout),
+            SettingsLink("Home Screen", listOf("Show tools", "Hide tools", "Reorder tools", "Card size", "Columns", "Banners", "Spotlight banners"), Icons.Rounded.GridView, accents.green, onOpenHomeLayout),
             SettingsLink(
                 "Notifications & Permissions",
                 listOf("Full-Screen Alarm", "Snooze Length", "Sound & Vibration", "Permissions", "Usage Access", "Overlay", "Exact alarms"),

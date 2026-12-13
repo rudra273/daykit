@@ -1,9 +1,11 @@
 package com.daykit
 
+import com.daykit.core.security.setMaster
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.core.content.IntentCompat
 import androidx.activity.compose.setContent
@@ -52,6 +54,7 @@ import com.daykit.core.security.unlockWithMasterPin
 import com.daykit.core.util.SensitiveClipboard
 import com.daykit.core.designsystem.DayKitTheme
 import com.daykit.core.designsystem.Spacing
+import com.daykit.core.designsystem.components.AppAlertDialog
 import com.daykit.core.designsystem.components.LoadingIndicator
 import com.daykit.core.designsystem.components.PrimaryButton
 import com.daykit.feature.applock.data.LockedApp
@@ -78,12 +81,6 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
-        if (container.credentialRepository.isHardwareKeyMissing() && container.storageFailure.value == null) {
-            container.storageFailure.value = KeyUnavailableException(
-                "The device hardware key protecting your PIN is no longer available.",
-                null,
-            )
-        }
         if (savedInstanceState == null) {
             handleShareIntent(intent)
         }
@@ -135,7 +132,8 @@ class MainActivity : FragmentActivity() {
                     .orEmpty()
                     .filterNotNull()
             else -> return
-        }.filter { it.scheme == "content" }
+        }.filter { it.scheme == "content" && it.authority?.substringAfterLast('@') != "$packageName.fileprovider" }
+        if (uris.size > 100) return
         if (uris.isNotEmpty()) container.pendingVaultShares.value = uris
     }
 
@@ -148,6 +146,7 @@ class MainActivity : FragmentActivity() {
                     // The DB can't be opened at all, so no normal screen can render.
                     StorageRecoveryScreen(
                         message = failure.message.orEmpty(),
+                        onRetry = { container.storageFailure.value = null; recreate() },
                         onReset = {
                             container.resetAllLocalData()
                             // Restart into a clean first-run state.
@@ -170,18 +169,48 @@ class MainActivity : FragmentActivity() {
     }
 }
 
-/**
- * Shown when the Android Keystore key protecting the database is gone, which makes
- * every stored byte permanently unreadable. There is no way back to the old data,
- * so the only meaningful action is a full reset — but the user gets an explanation
- * and an explicit choice instead of an app that crashes on every launch.
- */
 @Composable
 private fun StorageRecoveryScreen(
     message: String,
+    onRetry: () -> Unit,
     onReset: () -> Unit,
 ) {
+    com.daykit.core.security.HideOverlayWindows()
     var confirming by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<Uri?>(null) }
+    var status by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { selected = it }
+    selected?.let { uri ->
+        com.daykit.feature.settings.ui.ConfirmPinSheet(
+            credentialKind = com.daykit.core.security.CredentialKind.Password,
+            title = "Check encrypted backup",
+            message = "Enter the backup password. Nothing will be restored or changed.",
+            onDismiss = { selected = null },
+            onConfirm = { password ->
+                selected = null
+                status = "Checking backup…"
+                scope.launch {
+                    status = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val text = checkNotNull(context.contentResolver.openInputStream(uri)).use {
+                                com.daykit.core.backup.BackupLimits.readEnvelope(it)
+                            }
+                            val payload = com.daykit.core.backup.BackupCrypto(com.daykit.core.security.PasswordHasher())
+                                .decrypt(org.json.JSONObject(text), password.toCharArray())
+                            require(payload.getString("app") == "DayKit" && payload.getInt("payloadVersion") == 1)
+                            val tools = payload.getJSONObject("tools")
+                            require(tools.length() > 0)
+                            "Password accepted. Encrypted file opened. Verify restored contents on another device before erasing data."
+                        }.getOrDefault("Could not verify backup. Check the file and password before resetting.")
+                    }
+                }
+            },
+        )
+    }
 
     Surface(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -198,11 +227,8 @@ private fun StorageRecoveryScreen(
             )
             Spacer(Modifier.height(Spacing.md))
             Text(
-                text = "$message\n\nDayKit's encryption key is no longer available on this " +
-                    "device, so your saved data can't be decrypted. This can happen after a " +
-                    "system update or a device security change.\n\nResetting clears all local " +
-                    "DayKit data and lets you start again. If you have a backup, you can " +
-                    "restore it afterwards.",
+                text = "$message\n\nRetry after unlocking or restarting your phone. If the encryption key was permanently lost, only an existing backup can restore your data. Reset erases all local data." +
+                    status?.let { "\n\n$it" }.orEmpty(),
                 style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.Center,
             )
@@ -219,7 +245,9 @@ private fun StorageRecoveryScreen(
                 Spacer(Modifier.height(Spacing.sm))
                 TextButton(onClick = { confirming = false }) { Text("Cancel") }
             } else {
-                PrimaryButton(text = "Reset DayKit", onClick = { confirming = true })
+                PrimaryButton(text = "Retry secure storage", onClick = onRetry)
+                TextButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("Check local backup") }
+                TextButton(onClick = { confirming = true }) { Text("Reset DayKit") }
             }
         }
     }
@@ -235,13 +263,15 @@ private fun DayKitApp(
     val scope = rememberCoroutineScope()
     val biometricAuthenticator = remember(activity) { BiometricAuthenticator(activity) }
 
-    var credentialReady by remember { mutableStateOf(container.credentialRepository.hasCredential()) }
+    var credentialReady by remember { mutableStateOf(container.credentialRepository.hasCredential() || container.sensitiveKeyManager.isInitialized() || container.biometricUnlockManager.isEnrolled()) }
     // Observe reactive unlock state from SensitiveKeyManager so screen-off and grace-timer
     // wipes immediately raise the lock gate without waiting for ON_RESUME.
     val sensitiveUnlocked by container.sensitiveKeyManager.unlockedFlow.collectAsStateWithLifecycle()
+    var recoveryInput by remember { mutableStateOf(false) }
     var unlockPin by remember { mutableStateOf("") }
     var unlockError by remember { mutableStateOf<String?>(null) }
     var verifyingPin by remember { mutableStateOf(false) }
+    var showForgotMasterKeyDialog by remember { mutableStateOf(false) }
     var permissions by remember { mutableStateOf(AppLockPermissionChecker.check(context)) }
     var permissionsOnboardingDone by remember {
         mutableStateOf(AppPreferences.permissionsOnboardingDone || permissions.allGranted)
@@ -275,11 +305,12 @@ private fun DayKitApp(
                 }
                 Lifecycle.Event.ON_STOP -> {
                     activityResumed = false
+                    unlockPin = ""
                     if (activity.isChangingConfigurations) return@LifecycleEventObserver
                     val graceSeconds = LockGracePeriod.sanitize(
                         container.settingFlagCache.getInt(SecureSettingRepository.KEY_LOCK_GRACE_SECONDS),
                     )
-                    container.sensitiveKeyManager.onBackgrounded(graceSeconds)
+                    container.sensitiveKeyManager.onBackgrounded(if (container.sensitiveKeyManager.sensitiveScreens > 0) 0 else graceSeconds)
                 }
                 else -> {}
             }
@@ -304,8 +335,9 @@ private fun DayKitApp(
         }
     }
 
-    DisposableEffect(screenshotProtection) {
-        if (screenshotProtection) {
+    val secure = screenshotProtection || !sensitiveUnlocked || !credentialReady || container.sensitiveKeyManager.sensitiveScreens > 0
+    DisposableEffect(secure) {
+        if (secure) {
             activity.window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         } else {
             activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -389,18 +421,12 @@ private fun DayKitApp(
         val cipher = container.biometricUnlockManager.unlockCipher()
         if (cipher == null) {
             unlockError = "Fingerprint changed or is unavailable. Unlock with your PIN to enable it again."
-            scope.launch {
-                container.secureSettingRepository.putBoolean(
-                    SecureSettingRepository.KEY_BIOMETRIC_ENABLED,
-                    false,
-                )
-            }
             return
         }
         val unlockGeneration = container.sensitiveKeyManager.unlockGeneration()
         biometricAuthenticator.authenticate(
             cipher = cipher,
-            title = "Unlock DayKit",
+            title = if (recoveryInput) "Enter PIN or password" else "Unlock DayKit",
             subtitle = "Touch the fingerprint sensor",
             onSuccess = { authenticatedCipher ->
                 if (container.biometricUnlockManager.completeUnlock(
@@ -420,11 +446,16 @@ private fun DayKitApp(
         )
     }
 
-    LaunchedEffect(sensitiveUnlocked, biometricEnabled, activityResumed, permissionsOnboardingDone) {
+    // Keep the biometric button available. Only defer its automatic popup when
+    // a main-screen credential unlock can advance migration.
+    val offerMasterUnlock = remember(credentialReady, sensitiveUnlocked) {
+        credentialReady && !sensitiveUnlocked && container.envelopes.offerMasterUnlock()
+    }
+    LaunchedEffect(sensitiveUnlocked, biometricEnabled, activityResumed, permissionsOnboardingDone, offerMasterUnlock) {
         if (sensitiveUnlocked) {
             biometricAttemptedForLock = false
         } else if (activityResumed && credentialReady && permissionsOnboardingDone &&
-            biometricEnabled == true && !biometricAttemptedForLock
+            biometricEnabled == true && !offerMasterUnlock && !biometricAttemptedForLock
         ) {
             biometricAttemptedForLock = true
             tryBiometricUnlock()
@@ -433,10 +464,13 @@ private fun DayKitApp(
 
     val unlockGate: @Composable () -> Unit = {
         // Re-read each composition: a credential change in Settings switches it.
-        val credentialKind = container.credentialRepository.credentialKind()
+        val credentialKind = if (recoveryInput) com.daykit.core.security.CredentialKind.Password else container.credentialRepository.credentialKind()
         ToolUnlockScreen(
-            title = "Unlock DayKit",
-            subtitle = if (biometricEnabled == true) {
+            title = if (recoveryInput) "Enter PIN or password" else "Unlock DayKit",
+            subtitle = if (offerMasterUnlock && !recoveryInput) {
+                "Enter your existing ${credentialKind.label} to update security" +
+                    if (biometricEnabled == true) ", or use fingerprint to skip for now." else "."
+            } else if (biometricEnabled == true) {
                 "Use fingerprint or enter your master ${credentialKind.label}"
             } else {
                 "Enter your master ${credentialKind.label}"
@@ -460,14 +494,15 @@ private fun DayKitApp(
                     verifyingPin = true
                     scope.launch {
                         val result = withContext(Dispatchers.Default) {
-                            unlockWithMasterPin(
+                            runCatching { unlockWithMasterPin(
                                 container.credentialRepository,
                                 container.sensitiveKeyManager,
                                 pin,
-                            )
+                            ) }.getOrDefault(PinVerifyResult.Unavailable)
                         }
                         verifyingPin = false
                         if (result is PinVerifyResult.Success && container.sensitiveKeyManager.isUnlocked()) {
+                            recoveryInput = false
                             unlockPin = ""
                             unlockError = null
                             container.sensitiveKeyManager.resumePendingUnlockActions()
@@ -483,21 +518,51 @@ private fun DayKitApp(
                 unlockError = null
                 tryBiometricUnlock()
             },
+            onForgotCredential = { showForgotMasterKeyDialog = true },
         )
+        if (showForgotMasterKeyDialog) {
+            val kindLabel = credentialKind.label
+            val biometricHint = if (biometricEnabled == true && container.biometricUnlockManager.isEnrolled()) {
+                "\n\nIf fingerprint unlock still works, unlock with your fingerprint first to create an encrypted backup or reset from Settings."
+            } else {
+                ""
+            }
+            AppAlertDialog(
+                onDismissRequest = { showForgotMasterKeyDialog = false },
+                title = "Forgot your master $kindLabel?",
+                text = "DayKit encrypts everything locally and never stores your master $kindLabel, so it cannot be recovered." +
+                    biometricHint +
+                    "\n\nIf a credential change was interrupted, try your new PIN or password manually. Never clear storage before checking your backup.",
+                confirmText = "Try manual entry",
+                dismissText = "Cancel",
+                onConfirm = {
+                    showForgotMasterKeyDialog = false
+                    recoveryInput = true
+                    unlockPin = ""
+                },
+            )
+        }
     }
 
     when {
         !credentialReady -> SetupCredentialScreen(
-            onCredentialReady = { pin, kind ->
+            onCredentialReady = { pin, kind, onError ->
                 scope.launch {
-                    withContext(Dispatchers.Default) {
-                        // Initialize the wrapped MSK BEFORE persisting the verifier so an
-                        // interrupted first run can never leave credentialReady == true with
-                        // an uninitialized MSK.
-                        container.sensitiveKeyManager.initialize(pin.toCharArray())
-                        container.credentialRepository.saveCredential(pin.toCharArray(), kind)
+                    runCatching {
+                        withContext(Dispatchers.Default) {
+                            val db = container.database
+                            check(!db.keyStoreEntryDao().hasStoredEntries() && !db.secureNoteDao().hasStoredNotes() &&
+                                db.vaultFileDao().allStoredFileNames().isEmpty()) {
+                                "Existing encrypted records require recovery"
+                            }
+                            container.credentialRepository.setMaster(container.sensitiveKeyManager, pin, kind)
+                        }
+                    }.onSuccess { credentialReady = true }.onFailure {
+                        credentialReady = container.envelopes.exists()
+                        onError(if (kind == com.daykit.core.security.CredentialKind.Pin)
+                            "Could not verify secure hardware. Retry or choose a long password."
+                            else "Could not save securely. Check device storage and retry.")
                     }
-                    credentialReady = true
                 }
             },
         )
