@@ -62,6 +62,7 @@ import com.daykit.feature.settings.ui.BackupRestoreScreen
 import com.daykit.feature.settings.ui.DataStorageScreen
 import com.daykit.feature.settings.ui.GeneralSettingsScreen
 import com.daykit.feature.settings.ui.HomeLayoutSettingsScreen
+import com.daykit.feature.settings.ui.HowSecureScreen
 import com.daykit.feature.settings.ui.NotificationSettingsScreen
 import com.daykit.feature.settings.ui.PrivacyPolicyScreen
 import com.daykit.feature.settings.ui.SecuritySettingsScreen
@@ -167,7 +168,11 @@ fun DayKitNavHost(
                     CustomNavTab.Expenses -> ExpenseScreen(container = container, onBack = null)
                     CustomNavTab.Reminders -> ReminderScreen(container = container, onBack = null)
                     CustomNavTab.Notes -> SecureNotesScreen(container = container, onBack = null)
-                    CustomNavTab.KeyStore -> KeyStoreScreen(container = container, onBack = null)
+                    CustomNavTab.KeyStore -> KeyStoreScreen(
+                        container = container,
+                        onBack = null,
+                        onOpenHowSecure = { navController.navigate(Routes.SETTINGS_HOW_SECURE) },
+                    )
                     CustomNavTab.FileVault -> FileLockerScreen(container = container, onBack = null)
                     CustomNavTab.AppLock -> AppLockScreen(
                         container = container,
@@ -190,6 +195,7 @@ fun DayKitNavHost(
             SettingsScreen(
                 bottomBarPadding = bottomBarPadding,
                 onOpenSecurity = { navController.navigate(Routes.SETTINGS_SECURITY) },
+                onOpenHowSecure = { navController.navigate(Routes.SETTINGS_HOW_SECURE) },
                 onOpenGeneral = { navController.navigate(Routes.SETTINGS_GENERAL) },
                 onOpenHomeLayout = { navController.navigate(Routes.SETTINGS_HOME_LAYOUT) },
                 onOpenNotifications = { navController.navigate(Routes.SETTINGS_NOTIFICATIONS) },
@@ -209,7 +215,13 @@ fun DayKitNavHost(
                 onSelectionChanged = onAppLockSelectionChanged,
             )
         }
-        opaqueComposable(Routes.TOOL_KEYSTORE) { KeyStoreScreen(container = container, onBack = back) }
+        opaqueComposable(Routes.TOOL_KEYSTORE) {
+            KeyStoreScreen(
+                container = container,
+                onBack = back,
+                onOpenHowSecure = { navController.navigate(Routes.SETTINGS_HOW_SECURE) },
+            )
+        }
         opaqueComposable(Routes.TOOL_NOTES) { SecureNotesScreen(container = container, onBack = back) }
         opaqueComposable(Routes.TOOL_FILEVAULT) { FileLockerScreen(container = container, onBack = back) }
         opaqueComposable(Routes.TOOL_FOCUS) {
@@ -274,6 +286,14 @@ fun DayKitNavHost(
 
         // ── Settings sub-screens ──
         opaqueComposable(Routes.SETTINGS_SECURITY) { SecuritySettingsScreen(container = container, onBack = back) }
+        opaqueComposable(Routes.SETTINGS_HOW_SECURE) {
+            HowSecureScreen(
+                container = container,
+                onBack = back,
+                onOpenSecuritySettings = { navController.navigate(Routes.SETTINGS_SECURITY) },
+                onOpenBackupRestore = { navController.navigate(Routes.SETTINGS_BACKUP) },
+            )
+        }
         opaqueComposable(Routes.SETTINGS_GENERAL) { GeneralSettingsScreen(onBack = back) }
         opaqueComposable(Routes.SETTINGS_HOME_LAYOUT) { HomeLayoutSettingsScreen(onBack = back) }
         opaqueComposable(Routes.SETTINGS_NOTIFICATIONS) {

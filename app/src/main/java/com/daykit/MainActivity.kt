@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.core.content.IntentCompat
 import androidx.activity.compose.setContent
@@ -52,6 +53,7 @@ import com.daykit.core.security.unlockWithMasterPin
 import com.daykit.core.util.SensitiveClipboard
 import com.daykit.core.designsystem.DayKitTheme
 import com.daykit.core.designsystem.Spacing
+import com.daykit.core.designsystem.components.AppAlertDialog
 import com.daykit.core.designsystem.components.LoadingIndicator
 import com.daykit.core.designsystem.components.PrimaryButton
 import com.daykit.feature.applock.data.LockedApp
@@ -242,6 +244,7 @@ private fun DayKitApp(
     var unlockPin by remember { mutableStateOf("") }
     var unlockError by remember { mutableStateOf<String?>(null) }
     var verifyingPin by remember { mutableStateOf(false) }
+    var showForgotMasterKeyDialog by remember { mutableStateOf(false) }
     var permissions by remember { mutableStateOf(AppLockPermissionChecker.check(context)) }
     var permissionsOnboardingDone by remember {
         mutableStateOf(AppPreferences.permissionsOnboardingDone || permissions.allGranted)
@@ -483,7 +486,36 @@ private fun DayKitApp(
                 unlockError = null
                 tryBiometricUnlock()
             },
+            onForgotCredential = { showForgotMasterKeyDialog = true },
         )
+        if (showForgotMasterKeyDialog) {
+            val kindLabel = credentialKind.label
+            val biometricHint = if (biometricEnabled == true && container.biometricUnlockManager.isEnrolled()) {
+                "\n\nIf fingerprint unlock still works, unlock with your fingerprint first to create an encrypted backup or reset from Settings."
+            } else {
+                ""
+            }
+            AppAlertDialog(
+                onDismissRequest = { showForgotMasterKeyDialog = false },
+                title = "Forgot your master $kindLabel?",
+                text = "DayKit encrypts everything locally and never stores your master $kindLabel, so it cannot be recovered." +
+                    biometricHint +
+                    "\n\nTo start over, open Android App Info → Storage → Clear data (or reinstall DayKit). " +
+                    "This permanently erases local data. If you have an encrypted backup and remember your backup password, you can restore it afterwards.",
+                confirmText = "Open App Info",
+                dismissText = "Got it",
+                onConfirm = {
+                    showForgotMasterKeyDialog = false
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.fromParts("package", context.packageName, null)
+                            },
+                        )
+                    }
+                },
+            )
+        }
     }
 
     when {

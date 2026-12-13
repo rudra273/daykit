@@ -71,7 +71,6 @@ import com.daykit.core.designsystem.asAccentContainer
 import com.daykit.core.designsystem.components.AccentIconTile
 import com.daykit.core.designsystem.components.AppCard
 import com.daykit.core.designsystem.components.AppTopBar
-import com.daykit.core.designsystem.components.BetaBadge
 import com.daykit.core.designsystem.components.FilterChipButton
 import com.daykit.core.designsystem.components.PrimaryButton
 import com.daykit.core.designsystem.components.SegmentedControl
@@ -223,22 +222,6 @@ fun CanvasScreen(
             AppTopBar(
                 title = "Canvas",
                 onBack = onBack,
-                titleContent = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Canvas",
-                            style = if (onBack == null) {
-                                MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold)
-                            } else {
-                                MaterialTheme.typography.titleLarge
-                            },
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        BetaBadge()
-                    }
-                },
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },

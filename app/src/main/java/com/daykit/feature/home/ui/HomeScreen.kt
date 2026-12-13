@@ -3,9 +3,11 @@
 package com.daykit.feature.home.ui
 
 import android.app.Activity
+import android.content.SharedPreferences
 import com.daykit.core.data.AppPreferences
 import com.daykit.core.data.HomeCardSize
 import com.daykit.core.data.HomeColumns
+import com.daykit.core.data.SecureSettingRepository
 import com.daykit.core.session.AppLockSessionManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -28,6 +30,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
@@ -42,8 +45,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -53,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,11 +67,13 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.daykit.AppContainer
 import com.daykit.core.designsystem.DayKitMotion
 import com.daykit.core.designsystem.LocalReduceMotion
@@ -86,8 +94,16 @@ import com.daykit.core.designsystem.components.SearchAppTopBar
 import com.daykit.core.designsystem.components.AppTopBarCompactHeight
 import com.daykit.core.designsystem.components.SectionHeader
 import com.daykit.core.designsystem.extendedColors
+import com.daykit.feature.focus.data.ShortVideoStore
+import com.daykit.feature.focus.service.shortVideoPreferences
+import com.daykit.feature.home.domain.HomeBannerEngine
+import com.daykit.feature.home.domain.HomeUsageSnapshot
+import com.daykit.feature.home.domain.SpotlightAction
 import com.daykit.feature.notifications.ui.NotificationBellButton
 import com.daykit.navigation.Routes
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlin.math.roundToInt
 
 @Composable
@@ -103,6 +119,12 @@ fun HomeScreen(
     var menuExpanded by remember { mutableStateOf(false) }
     var editLayoutActive by rememberSaveable { mutableStateOf(false) }
     var viewModeSheetOpen by rememberSaveable { mutableStateOf(false) }
+    var showUtilsTour by rememberSaveable { mutableStateOf(false) }
+
+    fun openTool(route: String) {
+        AppPreferences.markToolUsed(route)
+        onOpenTool(route)
+    }
 
     val gridState = rememberLazyGridState()
     var draggingRoute by remember { mutableStateOf<String?>(null) }
@@ -121,6 +143,32 @@ fun HomeScreen(
     }
     val columns by AppPreferences.rememberPreference(AppPreferences.KEY_HOME_COLUMNS) {
         AppPreferences.homeColumns
+    }
+    val showBanners by AppPreferences.rememberPreference(AppPreferences.KEY_HOME_SHOW_BANNERS) {
+        AppPreferences.homeShowBanners
+    }
+    val utilsTourCompleted by AppPreferences.rememberPreference(AppPreferences.KEY_UTILS_TOUR_COMPLETED) {
+        AppPreferences.utilsTourCompleted
+    }
+    val usedToolRoutes by AppPreferences.rememberPreference(AppPreferences.KEY_USED_TOOL_ROUTES) {
+        AppPreferences.usedToolRoutes
+    }
+
+    val usageSnapshot = rememberHomeUsageSnapshot(
+        container = container,
+        lockedCount = lockedCount,
+        openedToolRoutes = usedToolRoutes,
+    )
+    val spotlightDeck = remember(
+        usageSnapshot,
+        hiddenTools,
+        utilsTourCompleted,
+    ) {
+        HomeBannerEngine.buildDeck(
+            usage = usageSnapshot,
+            hiddenToolRoutes = hiddenTools,
+            utilsTourCompleted = utilsTourCompleted,
+        )
     }
 
     val allSections = homeToolCatalog(accents).ordered(toolOrder)
@@ -178,7 +226,22 @@ fun HomeScreen(
                     )
                 }
             }
-            var firstVisible = true
+            val showSpotlight = showBanners && !editLayoutActive && !searchActive && q.isBlank() && !nothing && spotlightDeck.isNotEmpty()
+            if (showSpotlight) {
+                item(key = "home-spotlight-carousel", span = { GridItemSpan(maxLineSpan) }) {
+                    HomeSpotlightCarousel(
+                        cards = spotlightDeck,
+                        onCardClick = { card ->
+                            when (val action = card.action) {
+                                is SpotlightAction.OpenRoute -> openTool(action.route)
+                                SpotlightAction.OpenTour -> showUtilsTour = true
+                            }
+                        },
+                        modifier = Modifier.fullBleedHorizontal(Spacing.lg),
+                    )
+                }
+            }
+            var firstVisible = !showSpotlight
             sections.forEach { section ->
                 if (section.tools.isNotEmpty()) {
                     toolSection(
@@ -189,7 +252,7 @@ fun HomeScreen(
                         editMode = editLayoutActive,
                         draggingRoute = draggingRoute,
                         dragOffset = dragOffset,
-                        onOpenTool = onOpenTool,
+                        onOpenTool = ::openTool,
                         onDragStart = { route ->
                             draggingRoute = route
                             dragOffset = Offset.Zero
@@ -317,6 +380,20 @@ fun HomeScreen(
                                 },
                             )
                             DropdownMenuItem(
+                                text = { Text("Tour of DayKit") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Rounded.Explore,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    showUtilsTour = true
+                                },
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Home Screen") },
                                 leadingIcon = {
                                     Icon(
@@ -365,7 +442,148 @@ fun HomeScreen(
             onDismiss = { viewModeSheetOpen = false },
         )
     }
+
+    if (showUtilsTour) {
+        UtilsTourSheet(
+            onDismiss = {
+                AppPreferences.utilsTourCompleted = true
+                showUtilsTour = false
+            },
+            onSkipTour = {
+                AppPreferences.utilsTourCompleted = true
+                AppPreferences.tourBannerDismissed = true
+                showUtilsTour = false
+            },
+            onFinishTour = {
+                AppPreferences.utilsTourCompleted = true
+                showUtilsTour = false
+            },
+            onTryTool = { route ->
+                AppPreferences.utilsTourCompleted = true
+                showUtilsTour = false
+                openTool(route)
+            },
+        )
+    }
 }
+
+/**
+ * Observes live usage across DayKit repositories so Home discovery banners hide
+ * automatically as soon as the user starts using a feature. Returns null until
+ * unlocked and initial DB state has emitted, preventing banner flicker.
+ */
+@Composable
+private fun rememberHomeUsageSnapshot(
+    container: AppContainer,
+    lockedCount: Int,
+    openedToolRoutes: Set<String>,
+): HomeUsageSnapshot? {
+    val context = LocalContext.current
+    val shortVideoPrefs = remember(context) { context.shortVideoPreferences() }
+    var hasShortVideoRules by remember(shortVideoPrefs) {
+        mutableStateOf(ShortVideoStore(shortVideoPrefs).activeTargets().isNotEmpty())
+    }
+    DisposableEffect(shortVideoPrefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            hasShortVideoRules = ShortVideoStore(shortVideoPrefs).activeTargets().isNotEmpty()
+        }
+        shortVideoPrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { shortVideoPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    val unlocked by container.sensitiveKeyManager.unlockedFlow.collectAsStateWithLifecycle()
+
+    val securityUsage by produceState<SecurityUsage?>(initialValue = null, container, unlocked) {
+        value = null
+        if (!unlocked) return@produceState
+        combine(
+            container.keyStoreRepository.observeEntries().map { it.isNotEmpty() }.catch { emit(false) },
+            container.secureNoteRepository.observeNotes().map { it.isNotEmpty() }.catch { emit(false) },
+            container.vaultFileRepository.observeFiles().map { it.isNotEmpty() }.catch { emit(false) },
+            container.backupPasswordStore.observeIsSet().catch { emit(false) },
+            container.secureSettingRepository
+                .observeString(SecureSettingRepository.KEY_DRIVE_LAST_BACKUP_AT)
+                .map { !it.isNullOrBlank() }
+                .catch { emit(false) },
+        ) { hasKeys, hasNotes, hasVault, hasBackupPwd, hasLastBackup ->
+            SecurityUsage(
+                hasKeys = hasKeys,
+                hasNotes = hasNotes,
+                hasVault = hasVault,
+                hasBackupConfigured = hasBackupPwd && hasLastBackup,
+            )
+        }.collect { value = it }
+    }
+
+    val focusUsage by remember(container) {
+        combine(
+            container.focusRepository.observeFocusBlocks().map { it.isNotEmpty() }.catch { emit(false) },
+            container.focusScheduleRepository.observeSchedules().map { it.isNotEmpty() }.catch { emit(false) },
+            container.focusAppLimitRepository.observeAppLimits().map { it.isNotEmpty() }.catch { emit(false) },
+        ) { hasBlocks, hasSchedules, hasLimits ->
+            hasBlocks || hasSchedules || hasLimits
+        }
+    }.collectAsStateWithLifecycle(initialValue = null)
+
+    val productivityUsage by remember(container) {
+        combine(
+            container.dayflowRepository.observeAllDays().map { it.isNotEmpty() }.catch { emit(false) },
+            container.dayflowRepository.observeAllPlanItems().map { it.isNotEmpty() }.catch { emit(false) },
+            container.dayflowRepository.observeAllActivityLogs().map { it.isNotEmpty() }.catch { emit(false) },
+            container.dayflowRepository.observeSessions().map { it.isNotEmpty() }.catch { emit(false) },
+            container.habitRepository.observeDashboard().map { it.habits.isNotEmpty() }.catch { emit(false) },
+        ) { hasDays, hasPlans, hasLogs, hasSessions, hasHabits ->
+            ProductivityUsage(
+                hasDayflow = hasDays || hasPlans || hasLogs || hasSessions,
+                hasHabits = hasHabits,
+            )
+        }
+    }.collectAsStateWithLifecycle(initialValue = null)
+
+    val hasExpenses by remember(container) {
+        combine(
+            container.expenseRepository.observeAllEntries().map { it.isNotEmpty() }.catch { emit(false) },
+            container.expenseRepository.observeBills().map { it.isNotEmpty() }.catch { emit(false) },
+        ) { entries, bills -> entries || bills }
+    }.collectAsStateWithLifecycle(initialValue = null)
+
+    val hasReminders by remember(container) {
+        container.reminderRepository.observeReminders().map { it.isNotEmpty() }.catch { emit(false) }
+    }.collectAsStateWithLifecycle(initialValue = null)
+
+    if (!unlocked) return null
+    val sec = securityUsage ?: return null
+    val focus = focusUsage ?: return null
+    val prod = productivityUsage ?: return null
+    val expenses = hasExpenses ?: return null
+    val reminders = hasReminders ?: return null
+
+    return HomeUsageSnapshot(
+        hasKeyStoreEntries = sec.hasKeys,
+        hasFocusActivity = focus || hasShortVideoRules,
+        hasBackupConfigured = sec.hasBackupConfigured,
+        hasLockedApps = lockedCount > 0,
+        hasDayflowActivity = prod.hasDayflow,
+        hasSecureNotes = sec.hasNotes,
+        hasVaultFiles = sec.hasVault,
+        hasHabits = prod.hasHabits,
+        hasExpenses = expenses,
+        hasReminders = reminders,
+        openedToolRoutes = openedToolRoutes,
+    )
+}
+
+private data class SecurityUsage(
+    val hasKeys: Boolean,
+    val hasNotes: Boolean,
+    val hasVault: Boolean,
+    val hasBackupConfigured: Boolean,
+)
+
+private data class ProductivityUsage(
+    val hasDayflow: Boolean,
+    val hasHabits: Boolean,
+)
 
 @Composable
 private fun HomeViewModeSheet(
@@ -664,5 +882,23 @@ private fun ToolCard(
                 if (verticalSpace > 0.dp) Spacer(Modifier.height(verticalSpace))
             }
         }
+    }
+}
+
+/**
+ * Lets a full-width item inside a horizontally padded LazyGrid bleed edge-to-edge so
+ * peeking carousel cards slide cleanly to the viewport edges without hard clipping.
+ */
+private fun Modifier.fullBleedHorizontal(horizontalInset: Dp): Modifier = layout { measurable, constraints ->
+    val insetPx = horizontalInset.roundToPx()
+    val extraWidth = insetPx * 2
+    val placeable = measurable.measure(
+        constraints.copy(
+            minWidth = constraints.minWidth + extraWidth,
+            maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth + extraWidth else constraints.maxWidth,
+        ),
+    )
+    layout(constraints.maxWidth, placeable.height) {
+        placeable.placeRelative(x = -insetPx, y = 0)
     }
 }

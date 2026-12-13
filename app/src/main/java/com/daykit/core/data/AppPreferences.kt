@@ -123,6 +123,12 @@ object AppPreferences {
     const val KEY_HOME_TOOL_ORDER = "home_tool_order"
     const val KEY_HOME_CARD_SIZE = "home_card_size"
     const val KEY_HOME_COLUMNS = "home_columns"
+    const val KEY_HOME_SHOW_BANNERS = "home_show_banners"
+    const val KEY_KEYSTORE_INTRO_SEEN = "keystore_intro_seen"
+    const val KEY_UTILS_TOUR_COMPLETED = "utils_tour_completed_v2"
+    const val KEY_TOUR_BANNER_DISMISSED = "tour_banner_dismissed_v2"
+    const val KEY_DISMISSED_HOME_BANNERS = "dismissed_home_banners_v2"
+    const val KEY_USED_TOOL_ROUTES = "used_tool_routes"
 
     /** Existing data was entered in rupees, so INR stays the default rather than the locale's. */
     const val DEFAULT_CURRENCY = "INR"
@@ -270,11 +276,60 @@ object AppPreferences {
         get() = HomeColumns.sanitize(prefs?.getInt(KEY_HOME_COLUMNS, HomeColumns.DEFAULT) ?: HomeColumns.DEFAULT)
         set(value) = edit { putInt(KEY_HOME_COLUMNS, HomeColumns.sanitize(value)) }
 
+    var homeShowBanners: Boolean
+        get() = prefs?.getBoolean(KEY_HOME_SHOW_BANNERS, true) ?: true
+        set(value) = edit { putBoolean(KEY_HOME_SHOW_BANNERS, value) }
+
     fun resetHomeLayout() = edit {
         remove(KEY_HOME_HIDDEN_TOOLS)
         remove(KEY_HOME_TOOL_ORDER)
         remove(KEY_HOME_CARD_SIZE)
         remove(KEY_HOME_COLUMNS)
+        remove(KEY_HOME_SHOW_BANNERS)
+    }
+
+    // ── Onboarding tips, Tour & Discovery banners ──
+
+    /** True once the user saw or dismissed the first-time security intro in Key Store. */
+    var keyStoreIntroSeen: Boolean
+        get() = prefs?.getBoolean(KEY_KEYSTORE_INTRO_SEEN, false) ?: false
+        set(value) = edit { putBoolean(KEY_KEYSTORE_INTRO_SEEN, value) }
+
+    /** True once the user completed or skipped the interactive Tour of Utils. */
+    var utilsTourCompleted: Boolean
+        get() = prefs?.getBoolean(KEY_UTILS_TOUR_COMPLETED, false) ?: false
+        set(value) = edit { putBoolean(KEY_UTILS_TOUR_COMPLETED, value) }
+
+    /** True once the user dismissed the Home Tour guide banner. */
+    var tourBannerDismissed: Boolean
+        get() = prefs?.getBoolean(KEY_TOUR_BANNER_DISMISSED, false) ?: false
+        set(value) = edit { putBoolean(KEY_TOUR_BANNER_DISMISSED, value) }
+
+    /** IDs of Home feature banners the user explicitly dismissed or skipped. */
+    var dismissedHomeBanners: Set<String>
+        get() = prefs?.getStringSet(KEY_DISMISSED_HOME_BANNERS, null)?.toSet() ?: emptySet()
+        set(value) = edit { putStringSet(KEY_DISMISSED_HOME_BANNERS, value.toSet()) }
+
+    fun dismissHomeBanner(bannerId: String) {
+        val next = dismissedHomeBanners + bannerId
+        dismissedHomeBanners = next
+    }
+
+    /** Tool routes the user has opened (used alongside real DB counts for dynamic Home banners). */
+    var usedToolRoutes: Set<String>
+        get() = prefs?.getStringSet(KEY_USED_TOOL_ROUTES, null)?.toSet() ?: emptySet()
+        set(value) = edit { putStringSet(KEY_USED_TOOL_ROUTES, value.toSet()) }
+
+    fun markToolUsed(route: String) {
+        if (route in usedToolRoutes) return
+        usedToolRoutes = usedToolRoutes + route
+    }
+
+    /** Restores dismissed Home spotlight tips and the Tour guide card. */
+    fun resetHomeDiscoveryBanners() = edit {
+        remove(KEY_UTILS_TOUR_COMPLETED)
+        remove(KEY_TOUR_BANNER_DISMISSED)
+        remove(KEY_DISMISSED_HOME_BANNERS)
     }
 
     /**

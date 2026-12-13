@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import android.os.Build
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LockClock
 import androidx.compose.material.icons.rounded.ReportGmailerrorred
@@ -62,6 +63,8 @@ import com.daykit.core.designsystem.components.AppBottomSheet
 import com.daykit.core.designsystem.components.AppCard
 import com.daykit.core.designsystem.components.AppListRow
 import com.daykit.core.designsystem.components.AppTextButton
+import com.daykit.core.designsystem.components.AppTextField
+import com.daykit.core.designsystem.components.DestructiveButton
 import com.daykit.core.designsystem.components.LoadingIndicator
 import com.daykit.core.designsystem.components.PrimaryButton
 import com.daykit.core.designsystem.components.RowDivider
@@ -78,6 +81,8 @@ import com.daykit.core.security.PinVerifyResult
 import com.daykit.core.security.errorMessageOrNull
 import com.daykit.feature.applock.domain.AntiTheftProtection
 import com.daykit.feature.applock.domain.SettingsPackageResolver
+import com.daykit.feature.applock.service.AppMonitorService
+import com.daykit.feature.eventlight.service.EventLightService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -121,6 +126,7 @@ fun SecuritySettingsScreen(
     var showClipboardPicker by remember { mutableStateOf(false) }
     var showRelockPicker by remember { mutableStateOf(false) }
     var showFailedAttempts by remember { mutableStateOf(false) }
+    var showResetDayKit by remember { mutableStateOf(false) }
     val hideInRecents by AppPreferences.rememberPreference(AppPreferences.KEY_HIDE_IN_RECENTS) {
         AppPreferences.hideInRecents
     }
@@ -459,6 +465,25 @@ fun SecuritySettingsScreen(
                     )
                 }
             }
+            item { SectionHeader("Reset") }
+            item {
+                AppCard(contentPadding = PaddingValues(0.dp)) {
+                    AppListRow(
+                        headline = "Reset DayKit",
+                        supporting = "Erase master key and all local data to start fresh",
+                        leadingIcon = Icons.Rounded.DeleteForever,
+                        leadingAccent = accents.red,
+                        trailing = { NavChevron() },
+                        onClick = { showResetDayKit = true },
+                    )
+                }
+            }
+            item {
+                SettingsFootnote(
+                    "DayKit never stores your master ${credentialKind.label}. Resetting permanently deletes " +
+                        "local data on this device; encrypted Google Drive backups are untouched.",
+                )
+            }
     }
 
     // ---- Change PIN sheet ----
@@ -685,6 +710,31 @@ fun SecuritySettingsScreen(
         )
     }
 
+    // ---- Reset DayKit ----
+    if (showResetDayKit) {
+        ResetDayKitSheet(
+            credentialLabel = credentialKind.label,
+            antiTheftActive = isAdminActive,
+            onDismiss = { showResetDayKit = false },
+            onConfirmReset = {
+                showResetDayKit = false
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        runCatching { AppMonitorService.stop(context) }
+                        runCatching { EventLightService.stop(context) }
+                        container.resetAllLocalData()
+                    }
+                    activity.finishAffinity()
+                    context.startActivity(
+                        context.packageManager.getLaunchIntentForPackage(context.packageName)
+                            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                    Runtime.getRuntime().exit(0)
+                }
+            },
+        )
+    }
+
 }
 
 @Composable
@@ -793,6 +843,11 @@ private fun ChangePinSheet(
                 } else {
                     null
                 },
+            )
+            Text(
+                text = "Keep your new ${newKind.label} safe. DayKit cannot recover a forgotten master key — only resetting DayKit in Settings lets you start over.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.extendedColors.textMuted,
             )
             error?.let {
                 Text(
@@ -958,6 +1013,68 @@ private fun AntiTheftDisclosureSheet(
             )
             SecondaryButton(
                 text = "Not now",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onDismiss,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ResetDayKitSheet(
+    credentialLabel: String,
+    antiTheftActive: Boolean,
+    onDismiss: () -> Unit,
+    onConfirmReset: () -> Unit,
+) {
+    var confirmText by remember { mutableStateOf("") }
+    val confirmed = confirmText.trim().equals("RESET", ignoreCase = true)
+
+    AppBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier.padding(start = Spacing.lg, end = Spacing.lg, bottom = Spacing.lg),
+            verticalArrangement = Arrangement.spacedBy(Spacing.md),
+        ) {
+            Text(
+                text = "Reset DayKit",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "This permanently deletes your master $credentialLabel and all local DayKit data on this device — " +
+                    "including Key Store entries, Secure Notes, File Vault media, Dayflow, Habits, Expenses, Reminders, Focus rules, and App Lock selections.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.extendedColors.textMuted,
+            )
+            Text(
+                text = "Encrypted Google Drive backups and local backup files are not deleted. If you have a backup and remember your backup password, you can restore it after setting up a new master key.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.extendedColors.textMuted,
+            )
+            if (antiTheftActive) {
+                Text(
+                    text = "Turn off Anti-theft Protection first before resetting DayKit.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            } else {
+                AppTextField(
+                    value = confirmText,
+                    onValueChange = { confirmText = it },
+                    label = "Type RESET to confirm",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                DestructiveButton(
+                    text = "Erase local data & reset",
+                    enabled = confirmed,
+                    filled = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onConfirmReset,
+                )
+            }
+            SecondaryButton(
+                text = "Cancel",
                 modifier = Modifier.fillMaxWidth(),
                 onClick = onDismiss,
             )

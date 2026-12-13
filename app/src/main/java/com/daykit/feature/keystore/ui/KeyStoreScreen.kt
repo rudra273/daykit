@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +33,8 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.SearchOff
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.VpnKey
@@ -62,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.daykit.AppContainer
+import com.daykit.core.data.AppPreferences
 import com.daykit.core.designsystem.MinTouchTarget
 import com.daykit.core.designsystem.Spacing
 import com.daykit.core.designsystem.asAccentContainer
@@ -72,6 +76,7 @@ import com.daykit.core.designsystem.components.AppFab
 import com.daykit.core.designsystem.components.DestructiveButton
 import com.daykit.core.designsystem.components.EmptyState
 import com.daykit.core.designsystem.components.LoadingIndicator
+import com.daykit.core.designsystem.components.PrimaryButton
 import com.daykit.core.designsystem.components.RecentlyDeletedAction
 import com.daykit.core.designsystem.components.RecentlyDeletedSheet
 import com.daykit.core.designsystem.components.RowDivider
@@ -100,9 +105,11 @@ private sealed interface KeyEditorState {
 fun KeyStoreScreen(
     container: AppContainer,
     onBack: (() -> Unit)?,
+    onOpenHowSecure: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var showSecurityIntro by remember { mutableStateOf(!AppPreferences.keyStoreIntroSeen) }
     val entries by container.keyStoreRepository
         .observeEntries()
         .collectAsStateWithLifecycle(initialValue = null)
@@ -166,7 +173,16 @@ fun KeyStoreScreen(
                     onSearchActiveChange = { searchActive = it; if (!it) query = "" },
                     onBack = onBack,
                     searchPlaceholder = "Search keys",
-                    actions = { RecentlyDeletedAction(onClick = { showTrash = true }) },
+                    actions = {
+                        IconButton(onClick = onOpenHowSecure) {
+                            Icon(
+                                imageVector = Icons.Rounded.VerifiedUser,
+                                contentDescription = "How DayKit secures your keys",
+                                tint = MaterialTheme.extendedColors.accents.green,
+                            )
+                        }
+                        RecentlyDeletedAction(onClick = { showTrash = true })
+                    },
                 )
                 ScrollableTabRow(
                     selectedTabIndex = pagerState.currentPage,
@@ -336,6 +352,97 @@ fun KeyStoreScreen(
                 }
             },
         )
+    }
+
+    if (showSecurityIntro) {
+        KeyStoreSecurityIntroSheet(
+            onDismiss = {
+                AppPreferences.keyStoreIntroSeen = true
+                showSecurityIntro = false
+            },
+            onOpenHowSecure = {
+                AppPreferences.keyStoreIntroSeen = true
+                showSecurityIntro = false
+                onOpenHowSecure()
+            },
+        )
+    }
+}
+
+@Composable
+private fun KeyStoreSecurityIntroSheet(
+    onDismiss: () -> Unit,
+    onOpenHowSecure: () -> Unit,
+) {
+    val accents = MaterialTheme.extendedColors.accents
+    AppBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = Spacing.lg, end = Spacing.lg, bottom = Spacing.lg),
+            verticalArrangement = Arrangement.spacedBy(Spacing.md),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AccentIconTile(
+                    icon = Icons.Rounded.VerifiedUser,
+                    accent = accents.green,
+                    size = 44.dp,
+                    iconSize = 24.dp,
+                )
+                Spacer(Modifier.width(Spacing.md))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "Your Key Store is protected",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "Zero-knowledge, device-only encryption",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.extendedColors.textMuted,
+                    )
+                }
+            }
+            Text(
+                text = "Every password, card, recovery code, and key you save here is encrypted with AES-256-GCM under a master key derived from your PIN/password and bound to this device's secure hardware.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.extendedColors.textMuted,
+            )
+            AppCard(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(Spacing.md),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "• Never sent to any DayKit server",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "• Copied values stay hidden and auto-clear from clipboard",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "• Keep your master key private and backed up — it cannot be recovered if forgotten",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+            SecondaryButton(
+                text = "How DayKit secures your keys",
+                modifier = Modifier.fillMaxWidth(),
+                leadingIcon = { Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                onClick = onOpenHowSecure,
+            )
+            PrimaryButton(
+                text = "Got it, continue to Key Store",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onDismiss,
+            )
+            Spacer(Modifier.height(Spacing.xs))
+        }
     }
 }
 

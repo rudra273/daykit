@@ -20,6 +20,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,11 +37,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
@@ -48,6 +54,7 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.TrackChanges
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -70,6 +77,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -84,7 +92,9 @@ import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
 import com.google.android.gms.common.AccountPicker
 import com.daykit.AppContainer
+import com.daykit.core.backup.AutoBackupNextStep
 import com.daykit.core.backup.BackupFileNames
+import com.daykit.core.backup.BackupSetupState
 import com.daykit.core.backup.BackupToolKeys
 import com.daykit.core.backup.includedBackupToolKeys
 import com.daykit.core.backup.DriveBackupFile
@@ -103,6 +113,7 @@ import com.daykit.core.designsystem.components.AppSwitch
 import com.daykit.core.designsystem.components.AppTextButton
 import com.daykit.core.designsystem.components.AppTextField
 import com.daykit.core.designsystem.components.AppTopBar
+import com.daykit.core.designsystem.components.FilterChipButton
 import com.daykit.core.designsystem.components.LoadingIndicator
 import com.daykit.core.designsystem.components.PrimaryButton
 import com.daykit.core.designsystem.components.RowDivider
@@ -126,9 +137,11 @@ private enum class BackupSheet {
     RestorePassword,
     LocalRestorePassword,
     Schedule,
+    Guide,
 }
 
 private enum class BackupDriveAuthorizationAction {
+    Connect,
     Refresh,
     BackupNow,
     BackupNowConfirmed,
@@ -199,6 +212,9 @@ fun BackupRestoreScreen(
     val driveLastError by container.secureSettingRepository
         .observeString(SecureSettingRepository.KEY_DRIVE_LAST_ERROR)
         .collectAsStateWithLifecycle(initialValue = null)
+    val driveNeedsAuthorization by container.secureSettingRepository
+        .observeBoolean(SecureSettingRepository.KEY_DRIVE_NEEDS_AUTHORIZATION)
+        .collectAsStateWithLifecycle(initialValue = null)
     val backupToolKeys = includedBackupToolKeys(
         includeExpenses = includeExpenses == true,
         includeHabits = includeHabits == true,
@@ -228,11 +244,25 @@ fun BackupRestoreScreen(
     var incompleteRestoreReport by remember { mutableStateOf<DayKitBackupService.ImportReport?>(null) }
 
     val latestBackup = driveBackups.firstOrNull()
+    val effectiveLastBackupMillis = latestBackup?.createdAtMillis ?: driveLastBackupAt?.toLongOrNull()
     val lastBackupText = latestBackup?.createdAtDisplay
         ?: driveLastBackupAt?.toLongOrNull()?.let(BackupFileNames::displayDate)
         ?: "Never"
     val lastBackupSizeText = (latestBackup?.sizeBytes ?: driveLastBackupSizeBytes?.toLongOrNull()).displaySize()
     val accountSubtitle = selectedDriveAccount ?: "Select Google account"
+    val setupState = BackupSetupState.evaluate(
+        passwordSet = passwordSet,
+        selectedAccountEmail = selectedDriveAccount,
+        needsAuthorization = driveNeedsAuthorization,
+        schedule = driveSchedule,
+        lastBackupAtMillis = effectiveLastBackupMillis,
+    )
+    var preferredAutoSchedule by remember(driveSchedule) {
+        mutableStateOf(
+            if (driveSchedule == DriveBackupSchedule.Daily) DriveBackupSchedule.Daily else DriveBackupSchedule.Weekly,
+        )
+    }
+    var pendingAutoConnectEmail by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         container.backupPasswordStore
@@ -280,7 +310,8 @@ fun BackupRestoreScreen(
                         SecureSettingRepository.KEY_DRIVE_ACCOUNT_EMAIL,
                         accountName,
                     )
-                    showSnackbar("Backup account updated")
+                    // Immediately kick off Drive authorization so picking an account connects in one step.
+                    pendingAutoConnectEmail = accountName
                 }
             }
         }
@@ -382,6 +413,37 @@ fun BackupRestoreScreen(
                     sizeBytes.toString(),
                 )
             }
+        }
+    }
+
+    fun connectDriveAccount(accessToken: String) {
+        scope.launch {
+            driveBusy = true
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    googleDriveBackupClient.listBackups(accessToken)
+                }
+            }.onSuccess { backups ->
+                driveBackups = backups
+                persistLatestBackupMetadata(backups.firstOrNull())
+                container.secureSettingRepository.putBoolean(SecureSettingRepository.KEY_DRIVE_NEEDS_AUTHORIZATION, false)
+                container.secureSettingRepository.delete(SecureSettingRepository.KEY_DRIVE_LAST_ERROR)
+                val hasUploadedFromThisInstall = !container.secureSettingRepository
+                    .getString(SecureSettingRepository.KEY_DRIVE_LAST_UPLOAD_AT)
+                    .isNullOrBlank()
+                val latest = backups.firstOrNull()
+                if (!hasUploadedFromThisInstall && latest != null) {
+                    pendingDriveRestore = latest
+                    restorePassword = ""
+                    restoreError = null
+                    activeSheet = BackupSheet.ExistingBackup
+                } else {
+                    showSnackbar("Google Drive connected")
+                }
+            }.onFailure { error ->
+                showSnackbar("Could not connect Google Drive: ${driveErrorReason(error)}")
+            }
+            driveBusy = false
         }
     }
 
@@ -576,6 +638,7 @@ fun BackupRestoreScreen(
             return
         }
         when (action) {
+            BackupDriveAuthorizationAction.Connect -> connectDriveAccount(accessToken)
             BackupDriveAuthorizationAction.Refresh -> refreshDriveBackups(accessToken)
             BackupDriveAuthorizationAction.BackupNow -> prepareManualDriveBackup(accessToken)
             BackupDriveAuthorizationAction.BackupNowConfirmed -> performDriveBackup(accessToken)
@@ -605,13 +668,16 @@ fun BackupRestoreScreen(
         }
     }
 
-    fun requestDriveAuthorization(action: BackupDriveAuthorizationAction) {
+    fun requestDriveAuthorization(
+        action: BackupDriveAuthorizationAction,
+        accountEmailOverride: String? = selectedDriveAccount,
+    ) {
         if (driveBusy) return
         driveBusy = true
         pendingDriveAction = action
         val builder = AuthorizationRequest.builder()
             .setRequestedScopes(listOf(Scope(DRIVE_FILE_SCOPE)))
-        selectedDriveAccount?.takeIf(String::isNotBlank)?.let { email ->
+        accountEmailOverride?.takeIf(String::isNotBlank)?.let { email ->
             builder.setAccount(Account(email, GOOGLE_ACCOUNT_TYPE))
         }
         Identity.getAuthorizationClient(activity)
@@ -690,6 +756,42 @@ fun BackupRestoreScreen(
         }
     }
 
+    LaunchedEffect(pendingAutoConnectEmail) {
+        val email = pendingAutoConnectEmail ?: return@LaunchedEffect
+        pendingAutoConnectEmail = null
+        requestDriveAuthorization(BackupDriveAuthorizationAction.Connect, accountEmailOverride = email)
+    }
+
+    fun runGuidedNextStep() {
+        when (setupState.nextStep) {
+            AutoBackupNextStep.SetPassword -> {
+                clearPasswordDrafts()
+                passwordSheetMode = "set"
+                activeSheet = BackupSheet.Password
+            }
+            AutoBackupNextStep.ConnectDrive -> {
+                if (selectedDriveAccount.isNullOrBlank()) {
+                    chooseGoogleAccount()
+                } else {
+                    requestDriveAuthorization(BackupDriveAuthorizationAction.Connect)
+                }
+            }
+            AutoBackupNextStep.ReconnectDrive -> {
+                requestDriveAuthorization(BackupDriveAuthorizationAction.Connect)
+            }
+            AutoBackupNextStep.EnableAndBackup -> {
+                scope.launch {
+                    container.secureSettingRepository.putString(
+                        SecureSettingRepository.KEY_DRIVE_BACKUP_SCHEDULE,
+                        preferredAutoSchedule.value,
+                    )
+                    requestDriveAuthorization(BackupDriveAuthorizationAction.BackupNow)
+                }
+            }
+            AutoBackupNextStep.Ready -> Unit
+        }
+    }
+
     val scrollState = rememberScrollState()
 
     Scaffold(
@@ -699,6 +801,15 @@ fun BackupRestoreScreen(
             AppTopBar(
                 title = "Backup & Restore",
                 onBack = onBack,
+                actions = {
+                    IconButton(onClick = { activeSheet = BackupSheet.Guide }) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                            contentDescription = "Automatic backup guide",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                },
             )
         },
     ) { padding ->
@@ -712,7 +823,7 @@ fun BackupRestoreScreen(
             verticalArrangement = Arrangement.spacedBy(Spacing.sm),
         ) {
             Text(
-                "Back up app data to your Google account and restore it on a new device. Create and remember a backup password to keep your data safe.",
+                "Back up app data encrypted to your Google account and restore it on a new device. Keep your backup password safe.",
                 color = MaterialTheme.extendedColors.textMuted,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = Spacing.sm),
@@ -721,13 +832,40 @@ fun BackupRestoreScreen(
             if (!backupPasswordLoaded) {
                 LoadingPanel()
             } else {
-                if (!passwordSet) {
-                    PasswordMissingBanner(
-                        onClick = {
+                if (setupState.isAutoBackupActive) {
+                    AutoBackupActiveCard(
+                        scheduleLabel = driveSchedule.shortLabel(),
+                        onOpenGuide = { activeSheet = BackupSheet.Guide },
+                    )
+                } else {
+                    AutoBackupSetupCard(
+                        state = setupState,
+                        accountEmail = selectedDriveAccount,
+                        selectedSchedule = preferredAutoSchedule,
+                        busy = driveBusy,
+                        onSelectSchedule = { chosen ->
+                            preferredAutoSchedule = chosen
+                            scope.launch {
+                                container.secureSettingRepository.putString(
+                                    SecureSettingRepository.KEY_DRIVE_BACKUP_SCHEDULE,
+                                    chosen.value,
+                                )
+                            }
+                        },
+                        onStepPassword = {
                             clearPasswordDrafts()
-                            passwordSheetMode = "set"
+                            passwordSheetMode = if (passwordSet) "options" else "set"
                             activeSheet = BackupSheet.Password
                         },
+                        onStepConnectDrive = {
+                            if (selectedDriveAccount.isNullOrBlank()) {
+                                chooseGoogleAccount()
+                            } else {
+                                requestDriveAuthorization(BackupDriveAuthorizationAction.Connect)
+                            }
+                        },
+                        onPrimaryAction = ::runGuidedNextStep,
+                        onOpenGuide = { activeSheet = BackupSheet.Guide },
                     )
                 }
 
@@ -740,7 +878,11 @@ fun BackupRestoreScreen(
                     backingUp = driveBusy,
                     onBackupNow = {
                         if (!passwordSet) {
-                            showSnackbar("Set a backup password first")
+                            clearPasswordDrafts()
+                            passwordSheetMode = "set"
+                            activeSheet = BackupSheet.Password
+                        } else if (selectedDriveAccount.isNullOrBlank()) {
+                            chooseGoogleAccount()
                         } else {
                             requestDriveAuthorization(BackupDriveAuthorizationAction.BackupNow)
                         }
@@ -894,7 +1036,11 @@ fun BackupRestoreScreen(
                                         container.backupPasswordStore.set(passwordDraft)
                                         clearPasswordDrafts()
                                         activeSheet = null
-                                        showSnackbar("Backup password saved")
+                                        if (selectedDriveAccount.isNullOrBlank()) {
+                                            showSnackbar("Backup password saved — next, connect Google Drive")
+                                        } else {
+                                            showSnackbar("Backup password saved")
+                                        }
                                     }.onFailure {
                                         passwordSheetError = "Could not save the password. Unlock and try again."
                                     }
@@ -965,6 +1111,14 @@ fun BackupRestoreScreen(
                     BackupSheet.Schedule -> ScheduleSheet(
                         selected = driveSchedule,
                         onSelect = ::setSchedule,
+                    )
+                    BackupSheet.Guide -> AutomaticBackupGuideSheet(
+                        isAutoBackupActive = setupState.isAutoBackupActive,
+                        onStartSetup = {
+                            activeSheet = null
+                            runGuidedNextStep()
+                        },
+                        onClose = { activeSheet = null },
                     )
                 }
             }
@@ -1098,41 +1252,313 @@ private fun BackupContentOptions(
 }
 
 /**
- * Shown until a backup password exists. Without one, every backup path is a no-op —
- * manual backup refuses to start and [com.daykit.core.backup.DriveBackupRunner]
- * returns `NoPassword` — so this is the one action that unblocks the whole screen.
+ * Easy 3-step guided setup for Automatic Google Drive backups:
+ * 1) Set backup password  2) Connect & authorize Google Drive  3) Pick Daily/Weekly & run first backup.
  */
 @Composable
-private fun PasswordMissingBanner(onClick: () -> Unit) {
-    val warning = MaterialTheme.extendedColors.warning
+private fun AutoBackupSetupCard(
+    state: BackupSetupState,
+    accountEmail: String?,
+    selectedSchedule: DriveBackupSchedule,
+    busy: Boolean,
+    onSelectSchedule: (DriveBackupSchedule) -> Unit,
+    onStepPassword: () -> Unit,
+    onStepConnectDrive: () -> Unit,
+    onPrimaryAction: () -> Unit,
+    onOpenGuide: () -> Unit,
+) {
+    val accents = MaterialTheme.extendedColors.accents
+    val primaryLabel = when (state.nextStep) {
+        AutoBackupNextStep.SetPassword -> "Step 1: Set backup password"
+        AutoBackupNextStep.ConnectDrive -> "Step 2: Connect Google Drive"
+        AutoBackupNextStep.ReconnectDrive -> "Reconnect Google Drive"
+        AutoBackupNextStep.EnableAndBackup -> if (busy) "Backing up…" else "Back up now & activate"
+        AutoBackupNextStep.Ready -> "Automatic backup active"
+    }
+
     AppCard(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = Spacing.sm),
-        onClick = onClick,
+            .padding(top = Spacing.xs),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            AccentIconTile(icon = Icons.Rounded.Key, accent = warning)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AccentIconTile(icon = Icons.Rounded.CloudUpload, accent = accents.blue)
             Spacer(Modifier.width(Spacing.md))
-            Column(modifier = Modifier.weight(1f)) {
+            Column(Modifier.weight(1f)) {
                 Text(
-                    "Set backup password for automatic backups.",
+                    text = "Easy automatic backup setup",
+                    style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.bodyLarge,
                 )
-                Spacer(Modifier.height(2.dp))
                 Text(
-                    "Tap to set one — backups stay off until you do.",
-                    color = MaterialTheme.extendedColors.textMuted,
+                    text = "${state.completedStepCount} of 3 steps done",
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.extendedColors.textMuted,
                 )
             }
-            Spacer(Modifier.width(Spacing.sm))
+            AppTextButton(text = "Guide", onClick = onOpenGuide)
+        }
+
+        Spacer(Modifier.height(Spacing.md))
+
+        SetupStepRow(
+            stepNumber = 1,
+            title = "Set a backup password",
+            subtitle = if (state.passwordReady) {
+                "Password set — encrypts your backup on-device"
+            } else {
+                "Protects your backup before it leaves your phone"
+            },
+            done = state.passwordReady,
+            onClick = onStepPassword,
+        )
+        Spacer(Modifier.height(Spacing.sm))
+        SetupStepRow(
+            stepNumber = 2,
+            title = "Connect Google Drive",
+            subtitle = when {
+                state.driveAuthorized -> accountEmail ?: "Google Drive connected"
+                state.needsReconnect -> "Authorization expired — tap to reconnect"
+                !accountEmail.isNullOrBlank() -> "$accountEmail · tap to grant Drive folder access"
+                else -> "Pick a secure Google account (2FA recommended)"
+            },
+            done = state.driveAuthorized,
+            onClick = onStepConnectDrive,
+        )
+        Spacer(Modifier.height(Spacing.sm))
+        SetupStepRow(
+            stepNumber = 3,
+            title = "Choose schedule & run first backup",
+            subtitle = "Runs automatically when you unlock DayKit",
+            done = state.scheduleAutomatic && state.hasCompletedBackup,
+            onClick = null,
+        )
+
+        Spacer(Modifier.height(Spacing.sm))
+        Row(
+            modifier = Modifier.padding(start = 34.dp),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+        ) {
+            FilterChipButton(
+                text = "Daily",
+                selected = selectedSchedule == DriveBackupSchedule.Daily,
+                onClick = { onSelectSchedule(DriveBackupSchedule.Daily) },
+            )
+            FilterChipButton(
+                text = "Weekly",
+                selected = selectedSchedule == DriveBackupSchedule.Weekly,
+                onClick = { onSelectSchedule(DriveBackupSchedule.Weekly) },
+            )
+        }
+
+        Spacer(Modifier.height(Spacing.md))
+        PrimaryButton(
+            text = primaryLabel,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = onPrimaryAction,
+        )
+    }
+}
+
+@Composable
+private fun SetupStepRow(
+    stepNumber: Int,
+    title: String,
+    subtitle: String,
+    done: Boolean,
+    onClick: (() -> Unit)?,
+) {
+    val ext = MaterialTheme.extendedColors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        if (done) {
             Icon(
-                Icons.Rounded.ChevronRight,
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = "Done",
+                tint = ext.success,
+                modifier = Modifier
+                    .padding(top = 1.dp)
+                    .size(22.dp),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .padding(top = 1.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stepNumber.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        Spacer(Modifier.width(Spacing.sm))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = ext.textMuted,
+            )
+        }
+        if (onClick != null && !done) {
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = null,
-                tint = MaterialTheme.extendedColors.textMuted,
-                modifier = Modifier.size(20.dp),
+                tint = ext.textMuted,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AutoBackupActiveCard(
+    scheduleLabel: String,
+    onOpenGuide: () -> Unit,
+) {
+    val ext = MaterialTheme.extendedColors
+    AppCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = Spacing.xs),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AccentIconTile(icon = Icons.Rounded.CloudDone, accent = ext.accents.green)
+            Spacer(Modifier.width(Spacing.md))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "Automatic backup is active",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "$scheduleLabel when you unlock DayKit · Keeps latest 3 encrypted copies",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ext.textMuted,
+                )
+            }
+            AppTextButton(text = "Guide", onClick = onOpenGuide)
+        }
+    }
+}
+
+@Composable
+private fun AutomaticBackupGuideSheet(
+    isAutoBackupActive: Boolean,
+    onStartSetup: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val accents = MaterialTheme.extendedColors.accents
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.md)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AccentIconTile(icon = Icons.Rounded.CloudUpload, accent = accents.blue, size = 40.dp, iconSize = 22.dp)
+            Spacer(Modifier.width(Spacing.md))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "Automatic Backup Guide",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "How encrypted Drive backups work",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.extendedColors.textMuted,
+                )
+            }
+        }
+
+        GuideItem(
+            icon = Icons.Rounded.Schedule,
+            accent = accents.indigo,
+            title = "Why it runs when you unlock DayKit",
+            body = "Your Key Store and Secure Notes stay mathematically locked whenever DayKit is closed. " +
+                "So DayKit checks your Daily or Weekly schedule automatically each time you unlock the app, " +
+                "encrypts everything on-device, and uploads silently — never in the background without your key.",
+        )
+        GuideItem(
+            icon = Icons.Rounded.Shield,
+            accent = accents.green,
+            title = "Encrypted before reaching Google Drive",
+            body = "Backups are locked with Argon2id + AES-256-GCM using your separate Backup Password before upload. " +
+                "DayKit only accesses its own \"DayKit Backups\" folder and automatically keeps your 3 newest copies.",
+        )
+        GuideItem(
+            icon = Icons.Rounded.Restore,
+            accent = accents.teal,
+            title = "Restoring on a new device",
+            body = "Install DayKit, create a master PIN/password, open Backup & Restore, pick the same Google account, " +
+                "tap \"Show all\", and enter your Backup Password to bring your data back.",
+        )
+        GuideItem(
+            icon = Icons.Rounded.WarningAmber,
+            accent = accents.orange,
+            title = "Keep your backup password & Google account safe",
+            body = "Use a Google account with 2-Step Verification (2FA), and keep a written copy of your backup password " +
+                "somewhere safe. Forgotten backup passwords can never be recovered.",
+        )
+
+        if (!isAutoBackupActive) {
+            PrimaryButton(
+                text = "Continue setup",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onStartSetup,
+            )
+            SecondaryButton(
+                text = "Close",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onClose,
+            )
+        } else {
+            PrimaryButton(
+                text = "Got it",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onClose,
+            )
+        }
+    }
+}
+
+@Composable
+private fun GuideItem(
+    icon: ImageVector,
+    accent: Color,
+    title: String,
+    body: String,
+) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        AccentIconTile(icon = icon, accent = accent, size = 30.dp, iconSize = 17.dp)
+        Spacer(Modifier.width(Spacing.md))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.extendedColors.textMuted,
             )
         }
     }

@@ -56,6 +56,10 @@ class CredentialRepository(
     fun isHardwareKeyMissing(): Boolean =
         hasCredential() && hashVersion() >= HASH_VERSION_HARDWARE && !hardwareBinding.hasKey()
 
+    /** True when the stored credential uses the device's hardware-backed Keystore HMAC binding. */
+    fun isHardwareBound(): Boolean =
+        hasCredential() && hashVersion() >= HASH_VERSION_HARDWARE && hardwareBinding.hasKey()
+
     fun saveCredential(secret: CharArray, kind: CredentialKind = credentialKind()) {
         synchronized(verifyLock) {
             try {

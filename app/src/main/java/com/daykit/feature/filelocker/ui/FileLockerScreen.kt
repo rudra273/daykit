@@ -88,6 +88,7 @@ import com.daykit.AppContainer
 import com.daykit.core.designsystem.Spacing
 import com.daykit.core.designsystem.components.AppCard
 import com.daykit.core.designsystem.components.AppExtendedFab
+import com.daykit.core.designsystem.components.BetaBadge
 import com.daykit.core.designsystem.components.AppTopBar
 import com.daykit.core.designsystem.components.AppTopBarHeight
 import com.daykit.core.designsystem.components.EmptyState
@@ -285,6 +286,18 @@ fun FileLockerScreen(
                 AppTopBar(
                     title = "File Vault",
                     onBack = onBack,
+                    titleContent = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "File Vault",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            BetaBadge()
+                        }
+                    },
                     actions = { RecentlyDeletedAction(onClick = { showTrash = true }) },
                 )
             }

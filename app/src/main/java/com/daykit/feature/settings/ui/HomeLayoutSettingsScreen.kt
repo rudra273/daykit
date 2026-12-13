@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +60,18 @@ fun HomeLayoutSettingsScreen(onBack: () -> Unit) {
     val columns by AppPreferences.rememberPreference(AppPreferences.KEY_HOME_COLUMNS) {
         AppPreferences.homeColumns
     }
+    val showBanners by AppPreferences.rememberPreference(AppPreferences.KEY_HOME_SHOW_BANNERS) {
+        AppPreferences.homeShowBanners
+    }
+    val hasDismissedTips by AppPreferences.rememberPreference(
+        AppPreferences.KEY_DISMISSED_HOME_BANNERS,
+        AppPreferences.KEY_UTILS_TOUR_COMPLETED,
+        AppPreferences.KEY_TOUR_BANNER_DISMISSED,
+    ) {
+        AppPreferences.dismissedHomeBanners.isNotEmpty() ||
+            AppPreferences.utilsTourCompleted ||
+            AppPreferences.tourBannerDismissed
+    }
     val sections = homeToolCatalog(accents).ordered(order)
 
     SettingsSubPage(title = "Home Screen", onBack = onBack) {
@@ -102,6 +115,26 @@ fun HomeLayoutSettingsScreen(onBack: () -> Unit) {
                 }
             }
         }
+        item(key = "header-banners") {
+            SectionHeader("Banners", topPadding = Spacing.sm)
+        }
+        item(key = "banners-toggle") {
+            AppCard(contentPadding = PaddingValues(0.dp)) {
+                AppListRow(
+                    headline = "Spotlight banners",
+                    supporting = "Show feature highlights and tips on Home",
+                    leadingIcon = Icons.Rounded.AutoAwesome,
+                    leadingAccent = accents.indigo,
+                    onClick = { AppPreferences.homeShowBanners = !showBanners },
+                    trailing = {
+                        AppSwitch(
+                            checked = showBanners,
+                            onCheckedChange = { AppPreferences.homeShowBanners = it },
+                        )
+                    },
+                )
+            }
+        }
         item {
             SettingsFootnote(
                 "Hidden tools stay available through search on Home. Drag the handle to reorder tools within a group.",
@@ -119,11 +152,19 @@ fun HomeLayoutSettingsScreen(onBack: () -> Unit) {
                 )
             }
         }
-        if (hidden.isNotEmpty() || order.isNotEmpty() || cardSize != HomeCardSize.Default || columns != HomeColumns.DEFAULT) {
+        if (hidden.isNotEmpty() || order.isNotEmpty() || cardSize != HomeCardSize.Default || columns != HomeColumns.DEFAULT || !showBanners) {
             item(key = "reset") {
                 AppTextButton(
                     text = "Reset to default layout",
                     onClick = AppPreferences::resetHomeLayout,
+                )
+            }
+        }
+        if (hasDismissedTips) {
+            item(key = "reset-tips") {
+                AppTextButton(
+                    text = "Show Home spotlight tips again",
+                    onClick = AppPreferences::resetHomeDiscoveryBanners,
                 )
             }
         }
