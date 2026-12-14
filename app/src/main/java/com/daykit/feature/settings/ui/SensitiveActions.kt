@@ -44,7 +44,7 @@ internal fun rememberSensitiveActions(container: AppContainer): SensitiveActionA
             }
             pending = null
             if (keys.isUnlocked() && keys.unlockGeneration() == request.generation &&
-                activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                !activity.isFinishing && !activity.isDestroyed
             ) request.action()
         }
         val kind = container.credentialRepository.credentialKind()
@@ -67,13 +67,15 @@ internal fun rememberSensitiveActions(container: AppContainer): SensitiveActionA
             },
             showFingerprint = enabled == true && container.biometricUnlockManager.isEnrolled() && biometric.canAuthenticate(),
             onFingerprint = {
-                val cipher = container.biometricUnlockManager.unlockCipher()
-                if (cipher == null) error = "Use your master credential"
-                else biometric.authenticate(
-                    cipher, "Confirm identity", request.description,
-                    onSuccess = { finish(container.biometricUnlockManager.verifyAuthenticatedCipher(it)) },
-                    onError = { finish(false, it) },
-                )
+                if (!busy) {
+                    val cipher = container.biometricUnlockManager.unlockCipher()
+                    if (cipher == null) error = "Use your master credential"
+                    else biometric.authenticate(
+                        cipher, "Confirm identity", request.description,
+                        onSuccess = { finish(container.biometricUnlockManager.verifyAuthenticatedCipher(it)) },
+                        onError = { finish(false, it) },
+                    )
+                }
             },
         )
     }

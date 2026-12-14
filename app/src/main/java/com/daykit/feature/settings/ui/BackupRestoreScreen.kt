@@ -123,7 +123,12 @@ import com.daykit.core.designsystem.components.SectionHeader
 import com.daykit.core.designsystem.extendedColors
 import com.daykit.core.security.SensitiveDataLockedException
 import com.daykit.core.security.label
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -149,6 +154,107 @@ private enum class BackupDriveAuthorizationAction {
     Restore,
 }
 
+private data class DriveMetaSnapshot(
+    val schedule: DriveBackupSchedule,
+    val selectedAccount: String?,
+    val lastBackupAt: String?,
+    val lastBackupSizeBytes: String?,
+    val lastError: String?,
+)
+
+private data class BackupSettingsSnapshot(
+    val passwordSet: Boolean,
+    val weakBackup: Boolean,
+    val driveSchedule: DriveBackupSchedule,
+    val selectedDriveAccount: String?,
+    val driveLastBackupAt: String?,
+    val driveLastBackupSizeBytes: String?,
+    val driveLastError: String?,
+    val driveNeedsAuthorization: Boolean?,
+    val includeDayflow: Boolean,
+    val includeFocus: Boolean,
+    val includeExpenses: Boolean,
+    val includeHabits: Boolean,
+    val includeVault: Boolean,
+    val includeReminders: Boolean,
+    val includeAppLock: Boolean,
+    val includeAppPreferences: Boolean,
+)
+
+/**
+ * Combines all persisted backup settings into a single emission so the screen
+ * never renders placeholder defaults and then jumps once Room flows decrypt.
+ */
+private fun observeBackupSettings(container: AppContainer): Flow<BackupSettingsSnapshot> {
+    val settings = container.secureSettingRepository
+    val passwordFlow = combine(
+        container.backupPasswordStore.observeIsSet(),
+        container.sensitiveKeyManager.unlockedFlow,
+    ) { isSet, isUnlocked ->
+        val isWeak = if (isSet && isUnlocked) {
+            runCatching {
+                container.backupPasswordStore.get()?.let { CredentialRepository.passwordError(it) != null }
+            }.getOrNull() == true
+        } else {
+            false
+        }
+        isSet to isWeak
+    }
+    val driveMetaFlow = combine(
+        settings.observeString(SecureSettingRepository.KEY_DRIVE_BACKUP_SCHEDULE),
+        settings.observeString(SecureSettingRepository.KEY_DRIVE_ACCOUNT_EMAIL),
+        settings.observeString(SecureSettingRepository.KEY_DRIVE_LAST_BACKUP_AT),
+        settings.observeString(SecureSettingRepository.KEY_DRIVE_LAST_BACKUP_SIZE_BYTES),
+        settings.observeString(SecureSettingRepository.KEY_DRIVE_LAST_ERROR),
+    ) { schedule, account, lastAt, lastSize, lastError ->
+        DriveMetaSnapshot(
+            schedule = DriveBackupSchedule.fromValue(schedule),
+            selectedAccount = account,
+            lastBackupAt = lastAt,
+            lastBackupSizeBytes = lastSize,
+            lastError = lastError,
+        )
+    }
+    val includeFlow = combine(
+        listOf(
+            settings.observeBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_DAYFLOW),
+            settings.observeBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_FOCUS),
+            settings.observeBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_EXPENSES),
+            settings.observeBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_HABITS),
+            settings.observeBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_VAULT),
+            settings.observeBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_REMINDERS),
+            settings.observeBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_APP_LOCK),
+            settings.observeBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_APP_PREFERENCES),
+        ),
+    ) { flags -> flags.map { it == true } }
+
+    return combine(
+        passwordFlow,
+        driveMetaFlow,
+        settings.observeBoolean(SecureSettingRepository.KEY_DRIVE_NEEDS_AUTHORIZATION),
+        includeFlow,
+    ) { (passwordSet, weakBackup), drive, needsAuth, includes ->
+        BackupSettingsSnapshot(
+            passwordSet = passwordSet,
+            weakBackup = weakBackup,
+            driveSchedule = drive.schedule,
+            selectedDriveAccount = drive.selectedAccount,
+            driveLastBackupAt = drive.lastBackupAt,
+            driveLastBackupSizeBytes = drive.lastBackupSizeBytes,
+            driveLastError = drive.lastError,
+            driveNeedsAuthorization = needsAuth,
+            includeDayflow = includes[0],
+            includeFocus = includes[1],
+            includeExpenses = includes[2],
+            includeHabits = includes[3],
+            includeVault = includes[4],
+            includeReminders = includes[5],
+            includeAppLock = includes[6],
+            includeAppPreferences = includes[7],
+        )
+    }.distinctUntilChanged()
+}
+
 @Composable
 fun BackupRestoreScreen(
     container: AppContainer,
@@ -165,66 +271,38 @@ fun BackupRestoreScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val googleDriveBackupClient = container.googleDriveBackupClient
 
-    // Only whether a password exists: the password itself stays encrypted under the
-    // MSK and is decrypted just for the backup or check that needs it.
-    var passwordSet by remember { mutableStateOf(false) }
-    var backupPasswordLoaded by remember { mutableStateOf(false) }
-    val driveScheduleValue by container.secureSettingRepository
-        .observeString(SecureSettingRepository.KEY_DRIVE_BACKUP_SCHEDULE)
-        .collectAsStateWithLifecycle(initialValue = DriveBackupSchedule.Weekly.value)
-    val selectedDriveAccount by container.secureSettingRepository
-        .observeString(SecureSettingRepository.KEY_DRIVE_ACCOUNT_EMAIL)
-        .collectAsStateWithLifecycle(initialValue = null)
-    val driveLastBackupAt by container.secureSettingRepository
-        .observeString(SecureSettingRepository.KEY_DRIVE_LAST_BACKUP_AT)
-        .collectAsStateWithLifecycle(initialValue = null)
-    val driveLastBackupSizeBytes by container.secureSettingRepository
-        .observeString(SecureSettingRepository.KEY_DRIVE_LAST_BACKUP_SIZE_BYTES)
-        .collectAsStateWithLifecycle(initialValue = null)
+    // Collect all persisted backup settings together so the initial frame renders
+    // once with real decrypted values instead of shifting as individual flows emit.
+    val settingsSnapshot by remember(container) {
+        observeBackupSettings(container)
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val passwordSet = settingsSnapshot?.passwordSet == true
+    val weakBackup = settingsSnapshot?.weakBackup == true
+    val driveSchedule = settingsSnapshot?.driveSchedule ?: DriveBackupSchedule.Weekly
+    val selectedDriveAccount = settingsSnapshot?.selectedDriveAccount
+    val driveLastBackupAt = settingsSnapshot?.driveLastBackupAt
+    val driveLastBackupSizeBytes = settingsSnapshot?.driveLastBackupSizeBytes
+    val driveLastError = settingsSnapshot?.driveLastError
+    val driveNeedsAuthorization = settingsSnapshot?.driveNeedsAuthorization
     // Expenses, Habits and Vault files all default OFF — only backed up when
     // the user explicitly turns them on.
-    val includeDayflow by container.secureSettingRepository
-        .observeBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_DAYFLOW)
-        .collectAsStateWithLifecycle(initialValue = false)
-    val includeFocus by container.secureSettingRepository
-        .observeBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_FOCUS)
-        .collectAsStateWithLifecycle(initialValue = false)
-    val includeExpenses by container.secureSettingRepository
-        .observeBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_EXPENSES)
-        .collectAsStateWithLifecycle(initialValue = false)
-    val includeHabits by container.secureSettingRepository
-        .observeBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_HABITS)
-        .collectAsStateWithLifecycle(initialValue = false)
-    val includeVault by container.secureSettingRepository
-        .observeBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_VAULT)
-        .collectAsStateWithLifecycle(initialValue = false)
-
-    val includeReminders by container.secureSettingRepository
-        .observeBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_REMINDERS)
-        .collectAsStateWithLifecycle(initialValue = false)
-    val includeAppLock by container.secureSettingRepository
-        .observeBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_APP_LOCK)
-        .collectAsStateWithLifecycle(initialValue = false)
-    val includeAppPreferences by container.secureSettingRepository
-        .observeBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_APP_PREFERENCES)
-        .collectAsStateWithLifecycle(initialValue = false)
-
-    val driveSchedule = DriveBackupSchedule.fromValue(driveScheduleValue)
-    val driveLastError by container.secureSettingRepository
-        .observeString(SecureSettingRepository.KEY_DRIVE_LAST_ERROR)
-        .collectAsStateWithLifecycle(initialValue = null)
-    val driveNeedsAuthorization by container.secureSettingRepository
-        .observeBoolean(SecureSettingRepository.KEY_DRIVE_NEEDS_AUTHORIZATION)
-        .collectAsStateWithLifecycle(initialValue = null)
+    val includeDayflow = settingsSnapshot?.includeDayflow == true
+    val includeFocus = settingsSnapshot?.includeFocus == true
+    val includeExpenses = settingsSnapshot?.includeExpenses == true
+    val includeHabits = settingsSnapshot?.includeHabits == true
+    val includeVault = settingsSnapshot?.includeVault == true
+    val includeReminders = settingsSnapshot?.includeReminders == true
+    val includeAppLock = settingsSnapshot?.includeAppLock == true
+    val includeAppPreferences = settingsSnapshot?.includeAppPreferences == true
     val backupToolKeys = includedBackupToolKeys(
-        includeExpenses = includeExpenses == true,
-        includeHabits = includeHabits == true,
-        includeVault = includeVault == true,
-        includeReminders = includeReminders == true,
-        includeAppLock = includeAppLock == true,
-        includeAppPreferences = includeAppPreferences == true,
-        includeDayflow = includeDayflow == true,
-        includeFocus = includeFocus == true,
+        includeExpenses = includeExpenses,
+        includeHabits = includeHabits,
+        includeVault = includeVault,
+        includeReminders = includeReminders,
+        includeAppLock = includeAppLock,
+        includeAppPreferences = includeAppPreferences,
+        includeDayflow = includeDayflow,
+        includeFocus = includeFocus,
     )
     var activeSheet by remember { mutableStateOf<BackupSheet?>(null) }
     var driveBackups by remember { mutableStateOf<List<DriveBackupFile>>(emptyList()) }
@@ -270,16 +348,10 @@ fun BackupRestoreScreen(
     }
     var pendingAutoConnectEmail by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        container.backupPasswordStore
-            .observeIsSet()
-            .collect { isSet ->
-                passwordSet = isSet
-                backupPasswordLoaded = true
-                if (!isSet) {
-                    passwordSheetMode = "set"
-                }
-            }
+    LaunchedEffect(passwordSet) {
+        if (!passwordSet) {
+            passwordSheetMode = "set"
+        }
     }
 
     fun showSnackbar(message: String) {
@@ -294,26 +366,39 @@ fun BackupRestoreScreen(
         showRemovePasswordWarning = false
     }
 
-    var weakBackup by remember { mutableStateOf(false) }
-    LaunchedEffect(unlocked, passwordSet) {
+    LaunchedEffect(unlocked) {
         if (!unlocked) {
             clearPasswordDrafts()
             restorePassword = ""
             if (activeSheet == BackupSheet.Password) activeSheet = null
-        } else if (passwordSet) {
-            weakBackup = runCatching {
-                container.backupPasswordStore.get()?.let { CredentialRepository.passwordError(it) != null }
-            }.getOrNull() == true
         }
     }
 
     fun restartApp() {
         val restartIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
-            ?.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+            ?.addFlags(
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TASK,
+            )
         if (restartIntent != null) {
-            context.startActivity(restartIntent)
             activity.finishAffinity()
+            context.startActivity(restartIntent)
         }
+    }
+
+    suspend fun loadCurrentBackupToolKeys(): Set<String> {
+        val settings = container.secureSettingRepository
+        return includedBackupToolKeys(
+            includeExpenses = settings.getBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_EXPENSES) == true,
+            includeHabits = settings.getBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_HABITS) == true,
+            includeVault = settings.getBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_VAULT) == true,
+            includeReminders = settings.getBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_REMINDERS) == true,
+            includeAppLock = settings.getBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_APP_LOCK) == true,
+            includeAppPreferences = settings.getBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_APP_PREFERENCES) == true,
+            includeDayflow = settings.getBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_DAYFLOW) == true,
+            includeFocus = settings.getBoolean(SecureSettingRepository.KEY_BACKUP_INCLUDE_FOCUS) == true,
+        )
     }
 
     val accountPickerLauncher = rememberLauncherForActivityResult(
@@ -354,7 +439,10 @@ fun BackupRestoreScreen(
             null,
         )
         container.sensitiveKeyManager.expectingActivityResult = true
-        accountPickerLauncher.launch(intent)
+        runCatching { accountPickerLauncher.launch(intent) }.onFailure {
+            container.sensitiveKeyManager.expectingActivityResult = false
+            showSnackbar("Could not open Google account picker")
+        }
     }
 
     fun performLocalBackup(uri: Uri) {
@@ -366,26 +454,33 @@ fun BackupRestoreScreen(
             }
             localBusy = true
             val passwordChars = password.toCharArray()
-            runCatching {
-                val encryptedBackup = withContext(Dispatchers.Default) {
-                    container.backupService.exportEncrypted(passwordChars, backupToolKeys)
+            try {
+                runCatching {
+                    val toolKeys = loadCurrentBackupToolKeys()
+                    val encryptedBackup = withContext(Dispatchers.Default) {
+                        container.backupService.exportEncrypted(passwordChars, toolKeys)
+                    }
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { writer ->
+                            writer.write(encryptedBackup)
+                        } ?: error("Could not open backup file")
+                        check(context.contentResolver.openInputStream(uri)?.use {
+                            com.daykit.core.backup.BackupLimits.readEnvelope(it)
+                        } == encryptedBackup) { "Could not verify the saved file" }
+                        withContext(NonCancellable) {
+                            container.secureSettingRepository.putString("verified_backup_at", System.currentTimeMillis().toString())
+                        }
+                    }
+                }.onSuccess {
+                    showSnackbar("Local backup saved")
+                }.onFailure { error ->
+                    if (error is CancellationException) throw error
+                    showSnackbar("Local backup failed: ${error.message ?: "unknown error"}")
                 }
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { writer ->
-                        writer.write(encryptedBackup)
-                    } ?: error("Could not open backup file")
-                    check(context.contentResolver.openInputStream(uri)?.use {
-                        com.daykit.core.backup.BackupLimits.readEnvelope(it)
-                    } == encryptedBackup) { "Could not verify the saved file" }
-                    container.secureSettingRepository.putString("verified_backup_at", System.currentTimeMillis().toString())
-                }
-            }.onSuccess {
-                showSnackbar("Local backup saved")
-            }.onFailure { error ->
-                showSnackbar("Local backup failed: ${error.message ?: "unknown error"}")
+            } finally {
+                passwordChars.fill('\u0000')
+                localBusy = false
             }
-            passwordChars.fill('\u0000')
-            localBusy = false
         }
     }
 
@@ -416,12 +511,22 @@ fun BackupRestoreScreen(
             return
         }
         container.sensitiveKeyManager.expectingActivityResult = true
-        localBackupLauncher.launch(BackupFileNames.backupName(source = DriveBackupSource.Manual))
+        runCatching {
+            localBackupLauncher.launch(BackupFileNames.backupName(source = DriveBackupSource.Manual))
+        }.onFailure {
+            container.sensitiveKeyManager.expectingActivityResult = false
+            showSnackbar("Could not open file saver")
+        }
     }
 
     fun startLocalRestore() {
         container.sensitiveKeyManager.expectingActivityResult = true
-        localRestoreLauncher.launch(arrayOf(LOCAL_BACKUP_MIME_TYPE, "application/json", "*/*"))
+        runCatching {
+            localRestoreLauncher.launch(arrayOf(LOCAL_BACKUP_MIME_TYPE, "application/json", "*/*"))
+        }.onFailure {
+            container.sensitiveKeyManager.expectingActivityResult = false
+            showSnackbar("Could not open file picker")
+        }
     }
 
     suspend fun persistLatestBackupMetadata(latest: DriveBackupFile?) {
@@ -501,47 +606,55 @@ fun BackupRestoreScreen(
             }
             driveBusy = true
             val passwordChars = password.toCharArray()
-            runCatching {
-                val encryptedBackup = withContext(Dispatchers.Default) {
-                    container.backupService.exportEncrypted(passwordChars, backupToolKeys)
-                }
-                val upload = withContext(Dispatchers.IO) {
-                    googleDriveBackupClient.uploadBackup(
-                        accessToken = accessToken,
-                        encryptedBackup = encryptedBackup,
-                        source = DriveBackupSource.Manual,
-                    )
-                }
-                container.secureSettingRepository.putString("verified_backup_at", System.currentTimeMillis().toString())
-                upload to encryptedBackup.toByteArray(Charsets.UTF_8).size.toLong()
-            }.onSuccess { (upload, fallbackSizeBytes) ->
-                container.secureSettingRepository.putBoolean(SecureSettingRepository.KEY_DRIVE_NEEDS_AUTHORIZATION, false)
-                container.secureSettingRepository.putString(
-                    SecureSettingRepository.KEY_DRIVE_LAST_BACKUP_AT,
-                    upload.file.createdAtMillis.toString(),
-                )
-                container.secureSettingRepository.putString(
-                    SecureSettingRepository.KEY_DRIVE_LAST_UPLOAD_AT,
-                    upload.file.createdAtMillis.toString(),
-                )
-                container.secureSettingRepository.putString(
-                    SecureSettingRepository.KEY_DRIVE_LAST_BACKUP_SIZE_BYTES,
-                    (upload.file.sizeBytes ?: fallbackSizeBytes).toString(),
-                )
-                container.secureSettingRepository.delete(SecureSettingRepository.KEY_DRIVE_LAST_ERROR)
+            try {
                 runCatching {
-                    withContext(Dispatchers.IO) {
-                        googleDriveBackupClient.listBackups(accessToken)
+                    val toolKeys = loadCurrentBackupToolKeys()
+                    val encryptedBackup = withContext(Dispatchers.Default) {
+                        container.backupService.exportEncrypted(passwordChars, toolKeys)
                     }
-                }.onSuccess { refreshed ->
-                    driveBackups = refreshed
+                    val upload = withContext(Dispatchers.IO) {
+                        googleDriveBackupClient.uploadBackup(
+                            accessToken = accessToken,
+                            encryptedBackup = encryptedBackup,
+                            source = DriveBackupSource.Manual,
+                        )
+                    }
+                    val fallbackSizeBytes = encryptedBackup.toByteArray(Charsets.UTF_8).size.toLong()
+                    withContext(NonCancellable) {
+                        container.secureSettingRepository.putString("verified_backup_at", System.currentTimeMillis().toString())
+                        container.secureSettingRepository.putBoolean(SecureSettingRepository.KEY_DRIVE_NEEDS_AUTHORIZATION, false)
+                        container.secureSettingRepository.putString(
+                            SecureSettingRepository.KEY_DRIVE_LAST_BACKUP_AT,
+                            upload.file.createdAtMillis.toString(),
+                        )
+                        container.secureSettingRepository.putString(
+                            SecureSettingRepository.KEY_DRIVE_LAST_UPLOAD_AT,
+                            upload.file.createdAtMillis.toString(),
+                        )
+                        container.secureSettingRepository.putString(
+                            SecureSettingRepository.KEY_DRIVE_LAST_BACKUP_SIZE_BYTES,
+                            (upload.file.sizeBytes ?: fallbackSizeBytes).toString(),
+                        )
+                        container.secureSettingRepository.delete(SecureSettingRepository.KEY_DRIVE_LAST_ERROR)
+                    }
+                    upload
+                }.onSuccess {
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            googleDriveBackupClient.listBackups(accessToken)
+                        }
+                    }.onSuccess { refreshed ->
+                        driveBackups = refreshed
+                    }
+                    showSnackbar("Backup complete")
+                }.onFailure { error ->
+                    if (error is CancellationException) throw error
+                    showSnackbar("Backup failed: ${driveErrorReason(error)}")
                 }
-                showSnackbar("Backup complete")
-            }.onFailure { error ->
+            } finally {
                 passwordChars.fill('\u0000')
-                showSnackbar("Backup failed: ${driveErrorReason(error)}")
+                driveBusy = false
             }
-            driveBusy = false
         }
     }
 
@@ -796,25 +909,32 @@ fun BackupRestoreScreen(
             )
         },
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = Spacing.lg)
-                .padding(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
-                .verticalScroll(scrollState),
-            verticalArrangement = Arrangement.spacedBy(Spacing.sm),
-        ) {
-            Text(
-                "Back up app data encrypted to your Google account and restore it on a new device. Keep your backup password safe.",
-                color = MaterialTheme.extendedColors.textMuted,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(top = Spacing.sm),
-            )
+        if (settingsSnapshot == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                contentAlignment = Alignment.Center,
+            ) {
+                LoadingIndicator()
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(horizontal = Spacing.lg)
+                    .padding(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
+                    .verticalScroll(scrollState),
+                verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+            ) {
+                Text(
+                    "Back up app data encrypted to your Google account and restore it on a new device. Keep your backup password safe.",
+                    color = MaterialTheme.extendedColors.textMuted,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(top = Spacing.sm),
+                )
 
-            if (!backupPasswordLoaded) {
-                LoadingPanel()
-            } else {
                 if (setupState.isAutoBackupActive) {
                     AutoBackupActiveCard(
                         scheduleLabel = driveSchedule.shortLabel(),
@@ -922,14 +1042,14 @@ fun BackupRestoreScreen(
                 )
                 BackupContentOptions(
                     options = listOf(
-                        BackupOption("Dayflow", Icons.Rounded.AutoAwesome, accents.pink, includeDayflow == true, SecureSettingRepository.KEY_BACKUP_INCLUDE_DAYFLOW),
-                        BackupOption("Focus", Icons.Rounded.HourglassTop, accents.orange, includeFocus == true, SecureSettingRepository.KEY_BACKUP_INCLUDE_FOCUS),
-                        BackupOption("Expenses", Icons.Rounded.Payments, accents.pink, includeExpenses == true, SecureSettingRepository.KEY_BACKUP_INCLUDE_EXPENSES),
-                        BackupOption("Habits", Icons.Rounded.TrackChanges, accents.green, includeHabits == true, SecureSettingRepository.KEY_BACKUP_INCLUDE_HABITS),
-                        BackupOption("Reminders", Icons.Rounded.NotificationsActive, accents.orange, includeReminders == true, SecureSettingRepository.KEY_BACKUP_INCLUDE_REMINDERS),
-                        BackupOption("App Lock selections", Icons.Rounded.Lock, accents.indigo, includeAppLock == true, SecureSettingRepository.KEY_BACKUP_INCLUDE_APP_LOCK),
-                        BackupOption("App preferences", Icons.Rounded.Tune, accents.blue, includeAppPreferences == true, SecureSettingRepository.KEY_BACKUP_INCLUDE_APP_PREFERENCES),
-                        BackupOption("Vault files", Icons.Rounded.Folder, accents.purple, includeVault == true, SecureSettingRepository.KEY_BACKUP_INCLUDE_VAULT),
+                        BackupOption("Dayflow", Icons.Rounded.AutoAwesome, accents.pink, includeDayflow, SecureSettingRepository.KEY_BACKUP_INCLUDE_DAYFLOW),
+                        BackupOption("Focus", Icons.Rounded.HourglassTop, accents.orange, includeFocus, SecureSettingRepository.KEY_BACKUP_INCLUDE_FOCUS),
+                        BackupOption("Expenses", Icons.Rounded.Payments, accents.pink, includeExpenses, SecureSettingRepository.KEY_BACKUP_INCLUDE_EXPENSES),
+                        BackupOption("Habits", Icons.Rounded.TrackChanges, accents.green, includeHabits, SecureSettingRepository.KEY_BACKUP_INCLUDE_HABITS),
+                        BackupOption("Reminders", Icons.Rounded.NotificationsActive, accents.orange, includeReminders, SecureSettingRepository.KEY_BACKUP_INCLUDE_REMINDERS),
+                        BackupOption("App Lock selections", Icons.Rounded.Lock, accents.indigo, includeAppLock, SecureSettingRepository.KEY_BACKUP_INCLUDE_APP_LOCK),
+                        BackupOption("App preferences", Icons.Rounded.Tune, accents.blue, includeAppPreferences, SecureSettingRepository.KEY_BACKUP_INCLUDE_APP_PREFERENCES),
+                        BackupOption("Vault files", Icons.Rounded.Folder, accents.purple, includeVault, SecureSettingRepository.KEY_BACKUP_INCLUDE_VAULT),
                     ),
                     onChange = { key, enabled ->
                         authorize("Change the tools included in encrypted backups") {
@@ -953,9 +1073,9 @@ fun BackupRestoreScreen(
                 )
 
                 WarningCallout()
-            }
 
-            Spacer(Modifier.height(Spacing.lg))
+                Spacer(Modifier.height(Spacing.lg))
+            }
         }
     }
 
@@ -1017,7 +1137,6 @@ fun BackupRestoreScreen(
                                             return@runCatching
                                         }
                                         container.backupPasswordStore.set(passwordDraft)
-                                        weakBackup = false
                                         clearPasswordDrafts()
                                         activeSheet = null
                                         if (selectedDriveAccount.isNullOrBlank()) {

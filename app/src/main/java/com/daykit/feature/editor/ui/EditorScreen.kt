@@ -354,9 +354,11 @@ fun EditorScreen(
             PendingLeaveAction.NewDocument -> resetToNewDocument()
             PendingLeaveAction.OpenPicker -> {
                 onExpectActivityResult()
-                openDocumentLauncher.launch(
-                    arrayOf("text/*", "application/json", "text/csv", "application/xml", "application/javascript"),
-                )
+                runCatching {
+                    openDocumentLauncher.launch(
+                        arrayOf("text/*", "application/json", "text/csv", "application/xml", "application/javascript"),
+                    )
+                }.onFailure { showMessage("No file picker available") }
             }
             is PendingLeaveAction.OpenRecent -> {
                 val parsed = runCatching { Uri.parse(action.file.uriString) }.getOrNull()
@@ -381,7 +383,7 @@ fun EditorScreen(
                     context.openTruncatingOutputStream(uri)?.use { output ->
                         output.write(textSnapshot.toByteArray(Charsets.UTF_8))
                     } ?: error("Cannot open file")
-                    context.displayName(uri)
+                    runCatching { context.displayName(uri) }.getOrNull()
                 }
             }
             result.onSuccess { resolvedName ->
@@ -447,7 +449,7 @@ fun EditorScreen(
             postSaveAction = null
             return@rememberLauncherForActivityResult
         }
-        takePersistableWritePermission(context, uri)
+        takePersistableCreatePermission(context, uri)
         val target = runCatching { SaveTarget.valueOf(pendingSaveTargetName) }.getOrDefault(SaveTarget.TextFile)
         when (target) {
             SaveTarget.TextFile -> {
@@ -471,7 +473,12 @@ fun EditorScreen(
         pendingImageUriStrings = uris.map { it.toString() }
         setPendingSaveTarget(SaveTarget.ImagesPdf)
         onExpectActivityResult()
-        createDocumentLauncher.launch("images.pdf")
+        runCatching {
+            createDocumentLauncher.launch("images.pdf")
+        }.onFailure {
+            pendingImageUriStrings = emptyList()
+            showMessage("No file saver available")
+        }
     }
 
     fun saveCurrent(thenExecute: PendingLeaveAction? = null) {
@@ -482,7 +489,12 @@ fun EditorScreen(
             postSaveAction = thenExecute
             setPendingSaveTarget(SaveTarget.TextFile)
             onExpectActivityResult()
-            createDocumentLauncher.launch(fileName.cleanFileName("untitled.txt"))
+            runCatching {
+                createDocumentLauncher.launch(fileName.cleanFileName("untitled.txt"))
+            }.onFailure {
+                postSaveAction = null
+                showMessage("No file saver available")
+            }
         }
     }
 
@@ -898,7 +910,9 @@ fun EditorScreen(
                         menuOpen = false
                         setPendingSaveTarget(SaveTarget.TextFile)
                         onExpectActivityResult()
-                        createDocumentLauncher.launch(fileName.cleanFileName("untitled.txt"))
+                        runCatching {
+                            createDocumentLauncher.launch(fileName.cleanFileName("untitled.txt"))
+                        }.onFailure { showMessage("No file saver available") }
                     },
                 )
                 AppListRow(
@@ -908,7 +922,9 @@ fun EditorScreen(
                         menuOpen = false
                         setPendingSaveTarget(SaveTarget.Pdf)
                         onExpectActivityResult()
-                        createDocumentLauncher.launch(fileName.withExtension("pdf"))
+                        runCatching {
+                            createDocumentLauncher.launch(fileName.withExtension("pdf"))
+                        }.onFailure { showMessage("No file saver available") }
                     },
                 )
                 AppListRow(
@@ -925,7 +941,9 @@ fun EditorScreen(
                     onClick = {
                         menuOpen = false
                         onExpectActivityResult()
-                        pickImagesLauncher.launch("image/*")
+                        runCatching {
+                            pickImagesLauncher.launch("image/*")
+                        }.onFailure { showMessage("No photo picker available") }
                     },
                 )
 
@@ -1335,13 +1353,12 @@ private fun buildInlineMarkdown(text: String, codeBg: Color): AnnotatedString = 
 }
 
 private fun Context.displayName(uri: Uri): String? {
-    return contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-        if (cursor.moveToFirst()) {
-            cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME))
-        } else {
-            null
+    return runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
         }
-    }
+    }.getOrNull()
 }
 
 /**
@@ -1367,10 +1384,12 @@ private fun takePersistableReadWritePermission(context: Context, uri: Uri) {
         }
 }
 
-private fun takePersistableWritePermission(context: Context, uri: Uri) {
-    runCatching {
-        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-    }
+private fun takePersistableCreatePermission(context: Context, uri: Uri) {
+    val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+    runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
+        .recoverCatching {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
 }
 
 private const val MAX_EDITOR_FILE_BYTES = 5 * 1024 * 1024

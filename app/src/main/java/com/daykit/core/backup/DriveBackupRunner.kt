@@ -84,9 +84,11 @@ class DriveBackupRunner(
     private suspend fun runIfDueInternal(nowMillis: Long): Outcome {
         val rawSchedule = settings.getString(SecureSettingRepository.KEY_DRIVE_BACKUP_SCHEDULE)
         val hasAccount = !settings.getString(SecureSettingRepository.KEY_DRIVE_ACCOUNT_EMAIL).isNullOrBlank()
-        // If the user only configured a backup password for local files and has neither
-        // selected a Google account nor chosen a Drive schedule, do not attempt Drive auth.
-        if (!hasAccount) return Outcome.NotScheduled
+        val hasUploadedFromThisInstall = !settings.getString(SecureSettingRepository.KEY_DRIVE_LAST_UPLOAD_AT).isNullOrBlank()
+        // If the user only configured a backup password for local files or connected Drive
+        // on a fresh install without yet completing an explicit upload from this device, do
+        // not auto-upload an empty DB and risk pruning existing Drive backups before restore.
+        if (!hasAccount || !hasUploadedFromThisInstall) return Outcome.NotScheduled
         val schedule = DriveBackupSchedule.fromValue(rawSchedule)
         val intervalMillis = schedule.intervalMillis() ?: return Outcome.NotScheduled
 

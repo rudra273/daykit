@@ -39,6 +39,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.fragment.app.FragmentActivity
 import com.daykit.core.data.AppPreferences
 import com.daykit.core.data.SecureSettingRepository
@@ -148,14 +149,20 @@ class MainActivity : FragmentActivity() {
                         message = failure.message.orEmpty(),
                         onRetry = { container.storageFailure.value = null; recreate() },
                         onReset = {
-                            container.resetAllLocalData()
-                            // Restart into a clean first-run state.
-                            finishAffinity()
-                            startActivity(
-                                packageManager.getLaunchIntentForPackage(packageName)
-                                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                            Runtime.getRuntime().exit(0)
+                            lifecycleScope.launch {
+                                withContext(Dispatchers.IO) {
+                                    runCatching { com.daykit.feature.applock.service.AppMonitorService.stop(applicationContext) }
+                                    runCatching { com.daykit.feature.eventlight.service.EventLightService.stop(applicationContext) }
+                                    container.resetAllLocalData()
+                                }
+                                // Restart into a clean first-run state.
+                                finishAffinity()
+                                startActivity(
+                                    packageManager.getLaunchIntentForPackage(packageName)
+                                        ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+                                )
+                                Runtime.getRuntime().exit(0)
+                            }
                         },
                     )
                 } else {

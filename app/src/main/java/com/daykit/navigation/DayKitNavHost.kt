@@ -79,6 +79,10 @@ fun DayKitNavHost(
     bottomBarPadding: PaddingValues,
 ) {
     val back: () -> Unit = { navController.popBackStack() }
+    val openStudio: (String) -> Unit = { preview ->
+        navController.navigate(Routes.TOOL_WALLPAPER_STUDIO)
+        navController.currentBackStackEntry?.savedStateHandle?.set("wallpaperPreview", preview)
+    }
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     val reduceMotion = LocalReduceMotion.current
 
@@ -186,7 +190,7 @@ fun DayKitNavHost(
                     CustomNavTab.DnsManager -> DnsManagerScreen(onBack = null)
                     CustomNavTab.Canvas -> CanvasScreen(
                         onBack = null,
-                        onOpenWallpaperStudio = { navController.navigate(Routes.TOOL_WALLPAPER_STUDIO) },
+                        onOpenWallpaperStudio = openStudio,
                     )
                 }
             }
@@ -273,11 +277,11 @@ fun DayKitNavHost(
         opaqueComposable(Routes.TOOL_CANVAS) {
             CanvasScreen(
                 onBack = back,
-                onOpenWallpaperStudio = { navController.navigate(Routes.TOOL_WALLPAPER_STUDIO) },
+                onOpenWallpaperStudio = openStudio,
             )
         }
-        opaqueComposable(Routes.TOOL_WALLPAPER_STUDIO) {
-            WallpaperStudioScreen(onBack = back)
+        opaqueComposable(Routes.TOOL_WALLPAPER_STUDIO) { entry ->
+            WallpaperStudioScreen(onBack = back, preview = entry.savedStateHandle["wallpaperPreview"])
         }
         opaqueComposable(Routes.TOOL_NOTIFICATIONS) {
             NotificationsScreen(
@@ -313,7 +317,13 @@ fun DayKitNavHost(
         opaqueComposable(Routes.SETTINGS_DATA) { DataStorageScreen(container = container, onBack = back) }
         opaqueComposable(Routes.SETTINGS_BACKUP) { BackupRestoreScreen(container = container, onBack = back) }
         opaqueComposable(Routes.SETTINGS_APPEARANCE) { AppearanceScreen(container = container, onBack = back) }
-        opaqueComposable(Routes.SETTINGS_ABOUT) { AboutAppScreen(onBack = back) }
+        opaqueComposable(Routes.SETTINGS_ABOUT) {
+            AboutAppScreen(
+                onBack = back,
+                onSecurity = { navController.navigate(Routes.SETTINGS_HOW_SECURE) },
+                onPrivacy = { navController.navigate(Routes.SETTINGS_PRIVACY) },
+            )
+        }
         opaqueComposable(Routes.SETTINGS_PRIVACY) { PrivacyPolicyScreen(onBack = back) }
     }
 }
@@ -324,8 +334,8 @@ fun DayKitNavHost(
  * wallpaper, screens' own `colorScheme.background` fills become transparent so
  * the wallpaper shows; over a plain page nothing changes.
  */
-private fun NavGraphBuilder.opaqueComposable(route: String, content: @Composable () -> Unit) {
-    composable(route) {
+private fun NavGraphBuilder.opaqueComposable(route: String, content: @Composable (androidx.navigation.NavBackStackEntry) -> Unit) {
+    composable(route) { entry ->
         Box(Modifier.fillMaxSize().pageBackground()) {
             // Always the same tree shape: switching between two branches here would
             // dispose and rebuild the whole screen (losing its state) whenever a
@@ -336,7 +346,7 @@ private fun NavGraphBuilder.opaqueComposable(route: String, content: @Composable
             } else {
                 scheme
             }
-            MaterialTheme(colorScheme = pageScheme, content = content)
+            MaterialTheme(colorScheme = pageScheme) { content(entry) }
         }
     }
 }

@@ -1,10 +1,10 @@
 # DayKit — Play Console Permission Justifications
 
-Ready-to-paste rationale for the Google Play **App content** declarations and the
-**Data safety** form. Package: `com.daykit`. All personal data is local-first;
-network access is used only for (1) user-initiated encrypted Google Drive backups
-and (2) optional Open-Meteo weather forecasts / city search when the user uses
-the Glass Weather widget or live wallpaper.
+Review notes for the Google Play App content declarations and Data safety form for
+`com.daykit`. DayKit stores records locally. Optional network features include
+manual and scheduled Drive backups, verification and restore, and Open-Meteo city
+searches and forecasts. Weather can refresh for widgets and live wallpapers.
+Users may also export or share files with other apps or storage providers.
 
 ---
 
@@ -46,8 +46,7 @@ content from other apps is read.
 **Justification:** DayKit fires user-set reminders and alarm-style notifications
 at an exact time chosen by the user. Inexact alarms would cause reminders to fire
 late, which defeats the feature (e.g. a bill-due or medication reminder). Focus routines use exact
-alarms to start and end a scheduled block on time. Alarms are scheduled only for
-reminders and routines the user creates, and are cancelled when they are deleted.
+alarms to start and end a scheduled block on time. The Dayflow widget also schedules alarms for user-started timer sessions.
 The app keeps working without this permission and warns the user instead.
 
 ### `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_SPECIAL_USE` — manual review
@@ -145,8 +144,8 @@ reminders still arrive as normal high-priority notifications.
 
 ### `USE_BIOMETRIC`, `POST_NOTIFICATIONS`, `INTERNET`, `HIDE_OVERLAY_WINDOWS`
 Standard permissions. Biometric = optional unlock for locked tools.
-Notifications = reminders/habits/focus/optional Event Light alerts (user-enabled).
-Internet = user-initiated Google Drive encrypted backup/restore and optional
+Notifications include reminders, habits, Focus, backup status, key expiry and optional Event Light alerts.
+Internet = optional manual and scheduled encrypted Google Drive backups, verification, restore and
 Open-Meteo weather forecast/city search. Hide overlay windows = while a PIN or
 password prompt is on screen, DayKit hides other apps' overlays so they cannot
 draw a fake keypad over it (normal permission, granted at install, no declaration needed).
@@ -174,29 +173,29 @@ or profiling. No advertising ID. No data sold.
   settings only if the user connects Google Drive backup.
 
 **Data handling:**
-- All user content (Key Store, Secure Notes with images, Dayflow journals/moods/
-  wellness logs, Expenses, Habits, Reminders, Focus rules, App Lock list, File
-  Vault media) is stored locally, encrypted (SQLCipher DB; File Vault files
-  AES-256-GCM with per-file keys; Key Store, Notes, and vault keys additionally
-  under a key derived from the user's PIN/password).
-- User-created personal data leaves the device only as an **encrypted backup file**
-  when the user chooses to upload to **their own Google Drive** (or save locally).
-  Key Store and Secure Notes are included; Dayflow, Focus, Expenses, Habits,
-  Reminders, App Lock selections, Event Light, preferences, and File Vault are
-  all opt-in toggles (off by default). DayKit uploads no plaintext content.
+- The SQLCipher database holds records including Key Store, notes, Dayflow
+  wellness logs, expenses, habits and reminders. Sensitive records and per-file
+  vault keys have additional protection using a random master key. App selections,
+  some settings, scanner history, editor drafts and widget caches use separate app storage.
+- Encrypted local and Drive backups include Key Store and Secure Notes with images.
+  Dayflow, Focus, Expenses, Habits, Reminders, App Lock selections, preferences and
+  File Vault are opt-in. Event Light is only supported when reading older backups.
+  The backup password is stored encrypted locally for repeat use. Verification
+  runs a temporary on-device restore. Applying changes requires authentication
+  and uses a temporary encrypted recovery journal.
+- Separately, users can export or share files outside the app, including readable
+  copies of documents, images and media. Review the selected destinations and
+  SDK behavior when completing the form.
 
-**Encryption in transit:** Yes (Google Drive APIs and Open-Meteo over HTTPS).
-**Encryption at rest:** Yes (SQLCipher + Android Keystore + Argon2id/PIN-derived MSK).
-**Data deletion:** User can delete data in-app, clear app data, or uninstall.
-Deleted notes, Key Store entries, and vault files go to an on-device "Recently
-deleted" bin (still encrypted) and are erased for good after 30 days, or
-immediately if the user empties the bin.
-Drive backup files are deleted by the user from their Drive (or via retention,
-which keeps only recent backups).
+**Encryption in transit** uses HTTPS for Drive and Open-Meteo.
+**Deletion** is available in the app or through Android settings. Recently Deleted
+retains notes, Key Store entries and vault files for 30 days before startup cleanup.
+Users can delete them sooner. Uninstalling does not remove exports or Drive copies.
+After checking a new upload, DayKit attempts to retain the three newest Drive backups.
 
-**Account / third-party:** Google Sign-In + Google Drive API (`drive.file` scope
-limited to app-created backup files) for optional encrypted backups; Open-Meteo
-public weather API for optional weather widgets.
+**Third parties** include Google authorization, Drive (`drive.file` for files created
+by or shared with DayKit), Google Play services for on-device document scanning,
+Android geocoding and Open-Meteo weather services.
 
 ---
 
@@ -204,7 +203,7 @@ public weather API for optional weather widgets.
 - [ ] Release keystore created and `local.properties` signing vars filled in.
 - [ ] `./gradlew :app:bundleRelease` (AAB) or `assembleRelease` produces a signed artifact.
 - [ ] Privacy policy URL live: https://rosmox.com/products/daykit/privacy-policy
-      (website copy updated to match `PrivacyPolicyScreen.kt`, including `DayKit Short Video Blocker` Accessibility disclosure, `ACTIVITY_RECOGNITION`, Dayflow, and Open-Meteo).
+      (publish and verify the same [policy source](app/src/main/res/raw/daykit_privacy.md) bundled in the app).
 - [ ] Data safety form completed per section 2, including non-ephemeral processing of optional approximate location by Open-Meteo.
 - [ ] Permission declarations submitted per section 1 (expect manual review for
       AccessibilityService + special-use FGS + full-screen intent + usage access; attach Short Video Blocker demo video).

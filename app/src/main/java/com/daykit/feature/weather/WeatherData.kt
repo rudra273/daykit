@@ -307,7 +307,11 @@ object WeatherPrefs {
         prefs(context).getLong(KEY_WALLPAPER_PHOTO_VERSION, 0L)
 
     fun wallpaperPresetId(context: Context): String? =
-        prefs(context).getString(KEY_WALLPAPER_PRESET, null)?.takeIf { it.isNotBlank() }
+        when (val id = prefs(context).getString(KEY_WALLPAPER_PRESET, null)) {
+            // A null preset selects the user's photo, so retired IDs need an explicit backdrop.
+            "live_manga", "live_behind_screen", "live_other_side" -> WallpaperPreset.LIVE_ONE_DAY.id
+            else -> id?.takeIf { it.isNotBlank() }
+        }
 
     fun setWallpaperPreset(context: Context, presetId: String?) {
         prefs(context).edit()
@@ -319,7 +323,7 @@ object WeatherPrefs {
             .apply()
     }
 
-    suspend fun importWallpaperPhoto(context: Context, uri: Uri): Boolean = withContext(Dispatchers.IO) {
+    internal suspend fun stageWallpaperPhoto(context: Context, uri: Uri, target: File): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val resolver = context.contentResolver
 
@@ -358,7 +362,6 @@ object WeatherPrefs {
             if (oriented !== decoded) decoded.recycle()
 
             // 4. Write compressed JPEG atomically to avoid partial reads by WallpaperService
-            val target = wallpaperPhotoFile(context)
             val tmp = File(target.parentFile, "${target.name}.tmp")
             var success = false
             try {
@@ -376,10 +379,6 @@ object WeatherPrefs {
                 if (!success) runCatching { tmp.delete() }
             }
 
-            prefs(context).edit()
-                .remove(KEY_WALLPAPER_PRESET)
-                .putLong(KEY_WALLPAPER_PHOTO_VERSION, System.currentTimeMillis())
-                .apply()
             true
         }.getOrDefault(false)
     }
@@ -416,7 +415,7 @@ object WeatherPrefs {
 
     fun clearAll(context: Context) {
         runCatching { wallpaperPhotoFile(context).delete() }
-        prefs(context).edit().clear().apply()
+        prefs(context).edit().clear().commit()
     }
 }
 

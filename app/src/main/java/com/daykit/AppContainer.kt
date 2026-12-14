@@ -145,14 +145,20 @@ class AppContainer(context: Context) {
         runCatching { AppPreferences.clearAll() }
         runCatching { appContext.getSharedPreferences("focus_short_video", Context.MODE_PRIVATE).edit(commit = true) { clear() } }
         runCatching { appContext.getSharedPreferences("event_light_prefs", Context.MODE_PRIVATE).edit(commit = true) { clear() } }
+        runCatching { appContext.getSharedPreferences("sensitive-clipboard-clear", Context.MODE_PRIVATE).edit(commit = true) { clear() } }
         runCatching { com.daykit.feature.weather.WeatherPrefs.clearAll(appContext) }
         runCatching { com.daykit.feature.dailywidgets.DeviceStepCounter.clearAll(appContext) }
         runCatching { com.daykit.feature.dailywidgets.DailyWidgetDataProvider.clearCache() }
         runCatching { CustomWallpaper.delete(appContext) }
+        runCatching { com.daykit.feature.scanner.data.ScanHistoryStore.clearAll(appContext) }
+        runCatching { File(appContext.filesDir, "scans").deleteRecursively() }
+        runCatching { File(appContext.filesDir, "editor-draft").deleteRecursively() }
         runCatching { File(appContext.filesDir, "vault").deleteRecursively() }
         runCatching { File(appContext.filesDir, "wallpaper").deleteRecursively() }
         runCatching { File(appContext.cacheDir, "editor-share").deleteRecursively() }
         runCatching { File(appContext.cacheDir, "image-share").deleteRecursively() }
+        runCatching { File(appContext.cacheDir, "scanner-share").deleteRecursively() }
+        runCatching { File(appContext.cacheDir, "restore-trial").deleteRecursively() }
     }
 
     val secureSettingRepository: SecureSettingRepository by lazy {

@@ -84,6 +84,11 @@ class WeatherGlassWallpaperService : WallpaperService() {
         private var surfaceH = 2400
         private var lastFrameNanos = 0L
         private var elapsedSeconds = 0f
+        private var sceneMotion = emptySet<SceneMotion>()
+        private var pond: KoiPond? = null
+        private var sceneStart = 0f
+        private var garageStart = 0f
+        private var garageEffects = GarageEffect.load(applicationContext)
 
         private val powerManager = applicationContext.getSystemService(PowerManager::class.java)
         private val keyguardManager = applicationContext.getSystemService(KeyguardManager::class.java)
@@ -103,6 +108,7 @@ class WeatherGlassWallpaperService : WallpaperService() {
 
         private val powerStateReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == Intent.ACTION_USER_PRESENT) garageStart = elapsedSeconds
                 when (intent.action) {
                     PowerManager.ACTION_POWER_SAVE_MODE_CHANGED,
                     Intent.ACTION_SCREEN_OFF,
@@ -131,6 +137,26 @@ class WeatherGlassWallpaperService : WallpaperService() {
         private var wallpaperDim: Float = WeatherPrefs.wallpaperDim(applicationContext)
         private var widgetSlots: List<WallpaperWidgetSlot> = WallpaperLayoutPrefs.loadSlots(applicationContext)
         private var activePreset: WallpaperPreset? = WallpaperPreset.fromId(WeatherPrefs.wallpaperPresetId(applicationContext))
+        private var signalEffects = SignalEffect.load(applicationContext)
+        private var signalPlaying = true
+        private val playback = SignalPlayback(applicationContext, mainHandler) { playing ->
+            if (playing != signalPlaying) {
+                signalPlaying = playing
+                startAppropriateLoop()
+            }
+        }
+
+        private fun syncPlayback() {
+            val needed = visible && activePreset == WallpaperPreset.LIVE_MIDNIGHT_SIGNAL &&
+                SignalEffect.SYNC in signalEffects
+            if (needed) {
+                signalPlaying = playback.start()
+            } else {
+                playback.stop()
+                signalPlaying = true
+            }
+        }
+
         private var velvetEffects = VelvetEffect.load(applicationContext)
         private var blackHoleConfig: BlackHoleConfig = BlackHolePrefs.load(applicationContext)
         private var orbitalConfig: OrbitalHorizonConfig = OrbitalHorizonPrefs.load(applicationContext)
@@ -233,6 +259,7 @@ class WeatherGlassWallpaperService : WallpaperService() {
             destroyed = true
             updateWeatherSyncUse(false)
             visible = false
+            syncPlayback()
             surfaceReady = false
             stopFrameLoops()
             mainHandler.removeCallbacksAndMessages(null)
@@ -282,8 +309,17 @@ class WeatherGlassWallpaperService : WallpaperService() {
             drawFrame(0.016f)
         }
 
+        override fun onTouchEvent(event: android.view.MotionEvent) {
+            if (isReduceMotionEnabled()) return
+            if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN ||
+                event.actionMasked == android.view.MotionEvent.ACTION_MOVE) {
+                pond?.point(event.x/surfaceW, event.y/surfaceH, elapsedSeconds-sceneStart)
+            }
+        }
+
         override fun onVisibilityChanged(visible: Boolean) {
             this.visible = visible
+            if (!visible) syncPlayback()
             stopFrameLoops()
             if (visible) {
                 reloadPrefs()
@@ -360,7 +396,15 @@ class WeatherGlassWallpaperService : WallpaperService() {
         private fun needsContinuousFrames(): Boolean {
             if (isReduceMotionEnabled()) return false
             if (powerManager?.isInteractive == false) return false
-            if (activePreset?.isLive == true && (activePreset != WallpaperPreset.LIVE_VELVET || velvetEffects.isNotEmpty())) return true
+            val moving = when (activePreset) {
+                WallpaperPreset.LIVE_MIDNIGHT_SIGNAL -> SignalEffect.RAIN in signalEffects ||
+                    SignalEffect.CITY in signalEffects || (signalPlaying && signalEffects.any { it != SignalEffect.SYNC })
+                in SceneMotion.groups.keys -> sceneMotion.isNotEmpty()
+                WallpaperPreset.LIVE_MIDNIGHT_GARAGE -> garageEffects.isNotEmpty()
+                WallpaperPreset.LIVE_VELVET -> velvetEffects.isNotEmpty()
+                else -> activePreset?.isLive == true
+            }
+            if (moving) return true
             return widgetSlots.any { it.type == DailyWidgetType.GLASS_WEATHER }
         }
 
@@ -390,6 +434,7 @@ class WeatherGlassWallpaperService : WallpaperService() {
             mainHandler.removeCallbacks(staticTickRunnable)
             if (!visible || needsContinuousFrames()) return
             val hasTimeSensitiveWidget = (activePreset == WallpaperPreset.LIVE_ORBITAL_HORIZON && orbitalConfig.syncWithTime) ||
+                activePreset == WallpaperPreset.LIVE_ONE_DAY ||
                 activePreset == WallpaperPreset.LIVE_RAIN_GLASS ||
                 widgetSlots.any {
                     it.type == DailyWidgetType.RADIAL_DIAL_CLOCK ||
@@ -413,7 +458,19 @@ class WeatherGlassWallpaperService : WallpaperService() {
             onlyOnFirstPage = WeatherPrefs.onlyOnFirstPage(applicationContext)
             wallpaperDim = WeatherPrefs.wallpaperDim(applicationContext)
             widgetSlots = WallpaperLayoutPrefs.loadSlots(applicationContext)
-            activePreset = WallpaperPreset.fromId(WeatherPrefs.wallpaperPresetId(applicationContext))
+            val next = WallpaperPreset.fromId(WeatherPrefs.wallpaperPresetId(applicationContext))
+            if (activePreset != next) {
+                garageStart = elapsedSeconds
+                sceneStart = elapsedSeconds
+            }
+            sceneMotion = SceneMotion.load(applicationContext, next)
+            pond = if (next == WallpaperPreset.LIVE_KOI) pond ?: KoiPond() else null
+            setTouchEventsEnabled(pond != null &&
+                (SceneMotion.FOLLOW in sceneMotion || SceneMotion.RIPPLE in sceneMotion))
+            activePreset = next
+            garageEffects = GarageEffect.load(applicationContext)
+            signalEffects = SignalEffect.load(applicationContext)
+            syncPlayback()
             velvetEffects = VelvetEffect.load(applicationContext)
             blackHoleConfig = BlackHolePrefs.load(applicationContext)
             orbitalConfig = OrbitalHorizonPrefs.load(applicationContext)
@@ -582,11 +639,18 @@ class WeatherGlassWallpaperService : WallpaperService() {
                         width = w,
                         height = h,
                         timeSeconds = when {
+                            !reduceMotion && preset == WallpaperPreset.LIVE_MIDNIGHT_GARAGE -> elapsedSeconds - garageStart
+                            !reduceMotion && preset in SceneMotion.groups -> elapsedSeconds - sceneStart
                             !reduceMotion -> elapsedSeconds
                             preset == WallpaperPreset.LIVE_VELVET -> 0f
                             else -> 1.8f
                         },
+                        sceneMotion = if (reduceMotion && preset == WallpaperPreset.LIVE_KOI) emptySet() else sceneMotion,
+                        pond = pond,
+                        garageEffects = garageEffects,
                         velvetEffects = velvetEffects,
+                        signalEffects = signalEffects,
+                        signalPlaying = signalPlaying,
                         blackHoleConfig = blackHoleConfig,
                         orbitalConfig = orbitalConfig,
                         shaderConfig = shaderConfigs[preset],

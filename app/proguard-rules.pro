@@ -35,6 +35,12 @@
 -keep class com.google.android.gms.** { *; }
 -dontwarn com.google.android.gms.**
 
+# ---- ML Kit / Firebase Components (R8 full mode strips reflective constructors) ----
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    public <init>();
+}
+-keep,allowshrinking interface com.google.firebase.components.ComponentRegistrar
+
 # ---- media3 / ExoPlayer (custom DataSource loaded reflectively in places) ----
 -dontwarn androidx.media3.**
 -keep class androidx.media3.**  { *; }

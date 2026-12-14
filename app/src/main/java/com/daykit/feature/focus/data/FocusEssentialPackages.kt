@@ -33,6 +33,7 @@ object FocusEssentialPackages {
         "com.google.android.permissioncontroller",
         "com.android.packageinstaller",
         "com.google.android.packageinstaller",
+        "com.google.android.gms",
     )
 
     /**

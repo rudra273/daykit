@@ -37,7 +37,7 @@ class SettingFlagCache(context: Context) {
 
     /** Drops every mirrored flag. Part of a full data reset. */
     fun clear() {
-        prefs.edit { clear() }
+        prefs.edit(commit = true) { clear() }
     }
 
     private companion object {

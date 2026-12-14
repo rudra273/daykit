@@ -3,6 +3,7 @@
 package com.daykit.feature.scanner.ui
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -55,6 +56,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -79,6 +81,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.daykit.AppContainer
 import com.daykit.core.designsystem.Spacing
 import com.daykit.core.designsystem.asAccentContainer
@@ -101,6 +105,16 @@ import com.daykit.core.designsystem.tabularNums
 import com.daykit.feature.scanner.data.ScanFormatting
 import com.daykit.feature.scanner.data.ScanHistoryStore
 import com.daykit.feature.scanner.data.ScannedDocument
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.android.gms.common.moduleinstall.InstallStatusListener
+import com.google.android.gms.common.moduleinstall.ModuleInstall
+import com.google.android.gms.common.moduleinstall.ModuleInstallClient
+import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
+import com.google.android.gms.common.moduleinstall.ModuleInstallStatusUpdate
+import com.google.mlkit.common.MlKitException
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanner
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
@@ -124,7 +138,12 @@ private enum class ScanQualityMode(val label: String, val shortLabel: String, va
 }
 
 private val PageLimitOptions = listOf(5, 20, 50)
-private val ShortDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())
+
+private sealed interface PdfPageRenderState {
+    data object Loading : PdfPageRenderState
+    data class Loaded(val bitmap: ImageBitmap, val totalPages: Int) : PdfPageRenderState
+    data object Error : PdfPageRenderState
+}
 
 @Composable
 fun DocumentScannerScreen(
@@ -132,6 +151,7 @@ fun DocumentScannerScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
 
@@ -142,6 +162,7 @@ fun DocumentScannerScreen(
     var optionsExpanded by rememberSaveable { mutableStateOf(false) }
 
     var scannerStarting by remember { mutableStateOf(false) }
+    var downloadingModule by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
     var recentScans by remember { mutableStateOf<List<ScannedDocument>>(emptyList()) }
     var scansLoaded by remember { mutableStateOf(false) }
@@ -152,8 +173,32 @@ fun DocumentScannerScreen(
     var confirmClearAll by remember { mutableStateOf(false) }
     var pendingSaveDocId by rememberSaveable { mutableStateOf<String?>(null) }
 
+    var isScreenActive by remember { mutableStateOf(true) }
+    var activeModuleClient by remember { mutableStateOf<ModuleInstallClient?>(null) }
+    var activeModuleListener by remember { mutableStateOf<InstallStatusListener?>(null) }
+
+    DisposableEffect(Unit) {
+        isScreenActive = true
+        onDispose {
+            isScreenActive = false
+            val client = activeModuleClient
+            val listener = activeModuleListener
+            if (client != null && listener != null) {
+                runCatching { client.unregisterListener(listener) }
+            }
+            activeModuleClient = null
+            activeModuleListener = null
+        }
+    }
+
     fun message(text: String) {
         scope.launch { snackbar.showSnackbar(text) }
+    }
+
+    fun runWhenUnlockedInScope(action: () -> Unit) {
+        container.sensitiveKeyManager.runWhenUnlocked {
+            scope.launch { action() }
+        }
     }
 
     fun reloadScans() {
@@ -191,7 +236,8 @@ fun DocumentScannerScreen(
                     ScanHistoryStore.copyToDestination(context, doc, destination)
                 }
             }
-            message(if (saved.isSuccess) "PDF saved to device" else "Couldn't save scanned PDF")
+            val feedback = if (saved.isSuccess) "PDF saved to device" else "Couldn't save scanned PDF"
+            runWhenUnlockedInScope { message(feedback) }
         }
     }
 
@@ -199,10 +245,11 @@ fun DocumentScannerScreen(
         ActivityResultContracts.StartIntentSenderForResult(),
     ) { activityResult ->
         scannerStarting = false
+        downloadingModule = false
         if (activityResult.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
         val result = GmsDocumentScanningResult.fromActivityResultIntent(activityResult.data)
         if (result == null) {
-            message("No scanned document returned")
+            runWhenUnlockedInScope { message("No scanned document returned") }
             return@rememberLauncherForActivityResult
         }
 
@@ -229,9 +276,9 @@ fun DocumentScannerScreen(
                 importing = false
                 imported.onSuccess { doc ->
                     recentScans = withContext(Dispatchers.IO) { ScanHistoryStore.list(context) }
-                    activeDoc = doc
+                    runWhenUnlockedInScope { activeDoc = doc }
                 }.onFailure {
-                    message("Couldn't import scanned PDF")
+                    runWhenUnlockedInScope { message("Couldn't import scanned PDF") }
                 }
             }
         } else if (pages.isNotEmpty()) {
@@ -249,19 +296,56 @@ fun DocumentScannerScreen(
                 importing = false
                 if (savedCount > 0) {
                     val label = if (savedCount == 1) "1 page" else "$savedCount pages"
-                    message("Saved $label to Pictures/DayKit")
+                    runWhenUnlockedInScope { message("Saved $label to Pictures/DayKit") }
                 } else {
-                    message("Couldn't save scanned pages")
+                    runWhenUnlockedInScope { message("Couldn't save scanned pages") }
                 }
             }
         } else {
-            message("No scanned document returned")
+            runWhenUnlockedInScope { message("No scanned document returned") }
         }
+    }
+
+    fun launchScannerIntent(activity: Activity, scanner: GmsDocumentScanner) {
+        if (!isScreenActive || activity.isFinishing || activity.isDestroyed ||
+            !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        ) {
+            scannerStarting = false
+            downloadingModule = false
+            return
+        }
+        scanner.getStartScanIntent(activity)
+            .addOnSuccessListener { intentSender ->
+                scannerStarting = false
+                downloadingModule = false
+                if (!isScreenActive || activity.isFinishing || activity.isDestroyed ||
+                    !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                ) {
+                    return@addOnSuccessListener
+                }
+                container.sensitiveKeyManager.expectingActivityResult = true
+                runCatching {
+                    scanLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                }.onFailure { error ->
+                    container.sensitiveKeyManager.expectingActivityResult = false
+                    message(scannerErrorMessage(error))
+                }
+            }
+            .addOnFailureListener { error ->
+                scannerStarting = false
+                downloadingModule = false
+                if (!isScreenActive) return@addOnFailureListener
+                message(scannerErrorMessage(error))
+            }
     }
 
     fun startScan() {
         val activity = context.findActivity()
-        if (activity == null || scannerStarting || importing) return
+        if (activity == null || activity.isFinishing || activity.isDestroyed ||
+            scannerStarting || downloadingModule || importing
+        ) {
+            return
+        }
         scannerStarting = true
         val formatFlag = when (outputFormat) {
             ScanOutputFormat.Pdf -> GmsDocumentScannerOptions.RESULT_FORMAT_PDF
@@ -273,15 +357,91 @@ fun DocumentScannerScreen(
             .setResultFormats(formatFlag)
             .setScannerMode(qualityMode.mlKitMode)
             .build()
-        GmsDocumentScanning.getClient(options).getStartScanIntent(activity)
-            .addOnSuccessListener { intentSender ->
-                scannerStarting = false
-                container.sensitiveKeyManager.expectingActivityResult = true
-                scanLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+        val scanner = runCatching { GmsDocumentScanning.getClient(options) }.getOrElse { error ->
+            scannerStarting = false
+            message(scannerErrorMessage(error))
+            return
+        }
+        val moduleClient = runCatching { ModuleInstall.getClient(activity) }.getOrNull()
+        if (moduleClient == null) {
+            launchScannerIntent(activity, scanner)
+            return
+        }
+        moduleClient.areModulesAvailable(scanner)
+            .addOnSuccessListener { availability ->
+                if (!isScreenActive) {
+                    scannerStarting = false
+                    downloadingModule = false
+                    return@addOnSuccessListener
+                }
+                if (availability.areModulesAvailable()) {
+                    launchScannerIntent(activity, scanner)
+                    return@addOnSuccessListener
+                }
+                downloadingModule = true
+                var handled = false
+                lateinit var listener: InstallStatusListener
+                fun cleanupListener() {
+                    runCatching { moduleClient.unregisterListener(listener) }
+                    if (activeModuleListener === listener) {
+                        activeModuleListener = null
+                        activeModuleClient = null
+                    }
+                }
+                listener = InstallStatusListener { update ->
+                    when (update.installState) {
+                        ModuleInstallStatusUpdate.InstallState.STATE_COMPLETED -> {
+                            cleanupListener()
+                            if (handled || !isScreenActive) return@InstallStatusListener
+                            handled = true
+                            downloadingModule = false
+                            launchScannerIntent(activity, scanner)
+                        }
+                        ModuleInstallStatusUpdate.InstallState.STATE_FAILED,
+                        ModuleInstallStatusUpdate.InstallState.STATE_CANCELED,
+                        -> {
+                            cleanupListener()
+                            if (handled || !isScreenActive) return@InstallStatusListener
+                            handled = true
+                            scannerStarting = false
+                            downloadingModule = false
+                            message("Couldn't download the scanner module. Check your connection and try again.")
+                        }
+                    }
+                }
+                activeModuleClient = moduleClient
+                activeModuleListener = listener
+                val installRequest = ModuleInstallRequest.newBuilder()
+                    .addApi(scanner)
+                    .setListener(listener)
+                    .build()
+                moduleClient.installModules(installRequest)
+                    .addOnSuccessListener { response ->
+                        if (handled || !isScreenActive) return@addOnSuccessListener
+                        if (response.areModulesAlreadyInstalled()) {
+                            handled = true
+                            cleanupListener()
+                            downloadingModule = false
+                            launchScannerIntent(activity, scanner)
+                        }
+                    }
+                    .addOnFailureListener {
+                        cleanupListener()
+                        if (handled || !isScreenActive) return@addOnFailureListener
+                        handled = true
+                        downloadingModule = false
+                        // Fall back to getStartScanIntent so GMS either opens directly
+                        // or returns the exact unavailability reason.
+                        launchScannerIntent(activity, scanner)
+                    }
             }
             .addOnFailureListener {
-                scannerStarting = false
-                message("Document scanner is unavailable on this device")
+                if (!isScreenActive) {
+                    scannerStarting = false
+                    downloadingModule = false
+                    return@addOnFailureListener
+                }
+                launchScannerIntent(activity, scanner)
             }
     }
 
@@ -294,7 +454,10 @@ fun DocumentScannerScreen(
                 message("Couldn't share scanned PDF")
             } else {
                 container.sensitiveKeyManager.expectingActivityResult = true
-                context.sharePdf(uri, doc.displayName)
+                if (!context.sharePdf(uri, doc.displayName)) {
+                    container.sensitiveKeyManager.expectingActivityResult = false
+                    message("No app available to share PDF")
+                }
             }
         }
     }
@@ -302,11 +465,17 @@ fun DocumentScannerScreen(
     fun saveDocumentToDevice(doc: ScannedDocument) {
         pendingSaveDocId = doc.id
         container.sensitiveKeyManager.expectingActivityResult = true
-        savePdfLauncher.launch(doc.displayName)
+        runCatching {
+            savePdfLauncher.launch(doc.displayName)
+        }.onFailure {
+            pendingSaveDocId = null
+            container.sensitiveKeyManager.expectingActivityResult = false
+            message("Couldn't open file saver")
+        }
     }
 
     val accent = MaterialTheme.extendedColors.accents.blue
-    val busy = scannerStarting || importing
+    val busy = scannerStarting || downloadingModule || importing
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -365,6 +534,7 @@ fun DocumentScannerScreen(
                         PrimaryButton(
                             text = when {
                                 importing -> "Saving scan…"
+                                downloadingModule -> "Downloading scanner…"
                                 scannerStarting -> "Opening scanner…"
                                 else -> "Scan document"
                             },
@@ -434,6 +604,7 @@ fun DocumentScannerScreen(
                             PrimaryButton(
                                 text = when {
                                     importing -> "Saving scan…"
+                                    downloadingModule -> "Downloading scanner…"
                                     scannerStarting -> "Opening scanner…"
                                     else -> "Scan document"
                                 },
@@ -722,10 +893,12 @@ private fun ScannedDocumentCard(
             ScanHistoryStore.renderPage(file, pageIndex = 0, maxEdgePx = 240)?.first?.asImageBitmap()
         }
     }
-    val dateLabel = remember(doc.createdAtMillis) {
+    val locale = Locale.getDefault()
+    val dateLabel = remember(doc.createdAtMillis, locale) {
+        val formatter = DateTimeFormatter.ofPattern("d MMM", locale)
         Instant.ofEpochMilli(doc.createdAtMillis)
             .atZone(ZoneId.systemDefault())
-            .format(ShortDateFormatter)
+            .format(formatter)
     }
 
     AppCard(
@@ -933,16 +1106,20 @@ private fun PdfPreviewDialog(
     val context = LocalContext.current
     var pageIndex by remember(doc.id) { mutableIntStateOf(0) }
     var totalPages by remember(doc.id) { mutableIntStateOf(doc.pageCount.coerceAtLeast(1)) }
-    val pageBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = doc.id, key2 = pageIndex) {
-        value = withContext(Dispatchers.IO) {
+    val renderState by produceState<PdfPageRenderState>(
+        initialValue = PdfPageRenderState.Loading,
+        key1 = doc.id,
+        key2 = pageIndex,
+    ) {
+        val rendered = withContext(Dispatchers.IO) {
             val file = runCatching { ScanHistoryStore.fileFor(context, doc) }.getOrNull() ?: return@withContext null
-            val rendered = ScanHistoryStore.renderPage(file, pageIndex = pageIndex, maxEdgePx = 1800)
-            if (rendered != null) {
-                totalPages = rendered.second
-                rendered.first.asImageBitmap()
-            } else {
-                null
-            }
+            ScanHistoryStore.renderPage(file, pageIndex = pageIndex, maxEdgePx = 1800)
+        }
+        value = if (rendered != null) {
+            totalPages = rendered.second
+            PdfPageRenderState.Loaded(rendered.first.asImageBitmap(), rendered.second)
+        } else {
+            PdfPageRenderState.Error
         }
     }
 
@@ -987,18 +1164,28 @@ private fun PdfPreviewDialog(
                     .padding(vertical = Spacing.md),
                 contentAlignment = Alignment.Center,
             ) {
-                val bmp = pageBitmap
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp,
-                        contentDescription = "Page ${pageIndex + 1}",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(12.dp)),
-                    )
-                } else {
-                    LoadingIndicator(delayMillis = 0L)
+                when (val state = renderState) {
+                    is PdfPageRenderState.Loaded -> {
+                        Image(
+                            bitmap = state.bitmap,
+                            contentDescription = "Page ${pageIndex + 1}",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(12.dp)),
+                        )
+                    }
+                    PdfPageRenderState.Loading -> {
+                        LoadingIndicator(delayMillis = 0L)
+                    }
+                    PdfPageRenderState.Error -> {
+                        Text(
+                            text = "Couldn't render this PDF page",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.75f),
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             }
 
@@ -1057,14 +1244,50 @@ private fun ScannerFeaturePill(
     }
 }
 
-private fun Context.sharePdf(uri: Uri, displayName: String) {
+private fun scannerErrorMessage(error: Throwable): String {
+    if (error is MlKitException) {
+        val msg = error.message.orEmpty()
+        return when {
+            msg.contains("RAM", ignoreCase = true) ||
+                error.errorCode == MlKitException.UNSUPPORTED ->
+                "This device doesn't have enough memory to run the document scanner"
+            error.errorCode == MlKitException.NOT_ENOUGH_SPACE ->
+                "Free up storage space to download the document scanner"
+            error.errorCode == MlKitException.NETWORK_ISSUE ->
+                "Connect to the internet to download the document scanner"
+            error.errorCode == MlKitException.UNAVAILABLE ||
+                msg.contains("Google Play services", ignoreCase = true) ->
+                "Update Google Play services to use the document scanner"
+            else -> "Document scanner is unavailable on this device"
+        }
+    }
+    if (error is ApiException) {
+        return when (error.statusCode) {
+            CommonStatusCodes.NETWORK_ERROR ->
+                "Connect to the internet to download the document scanner"
+            ConnectionResult.SERVICE_VERSION_UPDATE_REQUIRED,
+            ConnectionResult.SERVICE_MISSING,
+            ConnectionResult.SERVICE_DISABLED,
+            CommonStatusCodes.API_NOT_CONNECTED,
+            -> "Update Google Play services to use the document scanner"
+            else -> "Document scanner is unavailable on this device"
+        }
+    }
+    return "Document scanner is unavailable on this device"
+}
+
+private fun Context.sharePdf(uri: Uri, displayName: String): Boolean {
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "application/pdf"
         putExtra(Intent.EXTRA_STREAM, uri)
         putExtra(Intent.EXTRA_SUBJECT, displayName)
+        clipData = ClipData.newRawUri(displayName, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    runCatching { startActivity(Intent.createChooser(intent, "Share $displayName")) }
+    val chooser = Intent.createChooser(intent, "Share $displayName").apply {
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    return runCatching { startActivity(chooser) }.isSuccess
 }
 
 private fun Context.findActivity(): Activity? {

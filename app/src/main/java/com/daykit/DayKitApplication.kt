@@ -118,6 +118,7 @@ class DayKitApplication : Application() {
             runCatching {
                 File(cacheDir, "editor-share").deleteRecursively()
                 File(cacheDir, "image-share").deleteRecursively()
+                File(cacheDir, "scanner-share").deleteRecursively()
             }
         }
         applicationScope.launch {

@@ -148,6 +148,16 @@ class CredentialRepository(
     /** Remaining lockout in millis, or 0 if not currently locked out. */
     fun lockoutRemainingMillis(): Long = currentLockoutRemainingMillis(clock())
 
+    /** Clears failed-attempt lockout counters after a cryptographic unwrap proves the secret. */
+    internal fun clearLockout() = synchronized(verifyLock) {
+        prefs.edit(commit = true) {
+            remove(KEY_FAILED_ATTEMPTS)
+            remove(KEY_LOCKED_UNTIL)
+            remove(KEY_LOCKED_ELAPSED_UNTIL)
+            remove(KEY_LOCKED_BOOT_COUNT)
+        }
+    }
+
     /**
      * Uses monotonic `elapsedRealtime` (when on the same boot) so advancing the wall clock
      * cannot bypass brute-force lockout, and clamps wall-clock remaining time to

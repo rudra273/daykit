@@ -18,14 +18,21 @@ class EventLightBackupContributor(private val context: Context) : BackupContribu
 
     override suspend fun importJson(payload: JSONObject) {
         // Parse everything before writing, and never start an overlay as a side effect of restore.
-        val thickness = payload.getDouble("thicknessDp").toFloat()
-        val colorTemp = payload.getDouble("colorTemp").toFloat()
+        // Accept v1 backups (which omitted colorTemp and allowed wider thicknessDp bounds) so
+        // pre-1.4.0 archives remain verifiable and restorable.
+        val rawThickness = payload.getDouble("thicknessDp").toFloat()
+        val colorTemp = if (payload.has("colorTemp") && !payload.isNull("colorTemp")) {
+            payload.getDouble("colorTemp").toFloat()
+        } else {
+            EVENT_LIGHT_DEFAULT_COLOR_TEMP
+        }
         require(
-            thickness.isFinite() &&
-                thickness in EVENT_LIGHT_MIN_THICKNESS_DP..EVENT_LIGHT_MAX_THICKNESS_DP &&
+            rawThickness.isFinite() &&
+                rawThickness > 0f &&
                 colorTemp.isFinite() &&
                 colorTemp in 0f..1f,
         ) { "Invalid Event Light settings" }
+        val thickness = rawThickness.coerceIn(EVENT_LIGHT_MIN_THICKNESS_DP, EVENT_LIGHT_MAX_THICKNESS_DP)
         EventLightStore.setThickness(context, thickness)
         EventLightStore.setColorTemp(context, colorTemp)
     }
