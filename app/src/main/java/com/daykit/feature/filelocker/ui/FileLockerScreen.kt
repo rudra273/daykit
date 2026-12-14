@@ -99,6 +99,7 @@ import com.daykit.core.designsystem.components.rememberErrorReporter
 import com.daykit.core.designsystem.extendedColors
 import com.daykit.feature.filelocker.data.VaultFile
 import com.daykit.feature.filelocker.data.VaultFileRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -182,6 +183,7 @@ fun FileLockerScreen(
                         if (repository.importFile(uri)) removedOriginals += 1
                         imported += 1
                     }.onFailure { error ->
+                        if (error is CancellationException) throw error
                         android.util.Log.w("FileVault", "Import failed")
                         failed += 1
                     }
@@ -754,6 +756,11 @@ private suspend fun exportFiles(
             val out = resolver.openOutputStream(created) ?: return@runCatching
             ok = repository.exportTo(file.fileId, out)
             if (ok) exported += 1
+        }.onFailure { error ->
+            if (!ok && outputUri != null) {
+                runCatching { DocumentsContract.deleteDocument(resolver, outputUri!!) }
+            }
+            if (error is CancellationException) throw error
         }
         if (!ok && outputUri != null) {
             runCatching { DocumentsContract.deleteDocument(resolver, outputUri!!) }

@@ -526,12 +526,19 @@ fun SecuritySettingsScreen(
             }
     }
 
+    var biometricDisableBusy by remember { mutableStateOf(false) }
+    var screenshotDisableBusy by remember { mutableStateOf(false) }
+    var adminDisableBusy by remember { mutableStateOf(false) }
     val unlocked by container.sensitiveKeyManager.unlockedFlow.collectAsStateWithLifecycle()
     LaunchedEffect(unlocked) {
         if (!unlocked) {
             showChangePin = false
             showBiometricDisableConfirm = false
+            biometricDisableBusy = false
             showScreenshotDisableConfirm = false
+            screenshotDisableBusy = false
+            showAdminDisableConfirm = false
+            adminDisableBusy = false
             showResetDayKit = false
         }
     }
@@ -581,21 +588,35 @@ fun SecuritySettingsScreen(
                 biometricDisableError = null
             },
             onConfirm = { pin ->
-                scope.launch {
-                    val result = withContext(Dispatchers.Default) {
-                        container.credentialRepository.verify(pin.toCharArray())
-                    }
-                    if (result is PinVerifyResult.Success) {
-                        container.biometricUnlockManager.clear()
-                        container.secureSettingRepository.putBoolean(
-                            SecureSettingRepository.KEY_BIOMETRIC_ENABLED,
-                            false,
-                        )
-                        biometricMessage = "Fingerprint unlock turned off"
-                        showBiometricDisableConfirm = false
-                        biometricDisableError = null
-                    } else {
-                        biometricDisableError = result.errorMessageOrNull(credentialKind)
+                if (!biometricDisableBusy) {
+                    biometricDisableBusy = true
+                    val gen = container.sensitiveKeyManager.unlockGeneration()
+                    scope.launch {
+                        try {
+                            val result = withContext(Dispatchers.Default) {
+                                container.credentialRepository.verify(pin.toCharArray())
+                            }
+                            if (!container.sensitiveKeyManager.isUnlocked() ||
+                                container.sensitiveKeyManager.unlockGeneration() != gen
+                            ) {
+                                showBiometricDisableConfirm = false
+                                return@launch
+                            }
+                            if (result is PinVerifyResult.Success) {
+                                container.biometricUnlockManager.clear()
+                                container.secureSettingRepository.putBoolean(
+                                    SecureSettingRepository.KEY_BIOMETRIC_ENABLED,
+                                    false,
+                                )
+                                biometricMessage = "Fingerprint unlock turned off"
+                                showBiometricDisableConfirm = false
+                                biometricDisableError = null
+                            } else {
+                                biometricDisableError = result.errorMessageOrNull(credentialKind)
+                            }
+                        } finally {
+                            biometricDisableBusy = false
+                        }
                     }
                 }
             },
@@ -614,19 +635,33 @@ fun SecuritySettingsScreen(
                 screenshotDisableError = null
             },
             onConfirm = { pin ->
-                scope.launch {
-                    val result = withContext(Dispatchers.Default) {
-                        container.credentialRepository.verify(pin.toCharArray())
-                    }
-                    if (result is PinVerifyResult.Success) {
-                        container.secureSettingRepository.putBoolean(
-                            SecureSettingRepository.KEY_SCREENSHOT_PROTECTION,
-                            false,
-                        )
-                        showScreenshotDisableConfirm = false
-                        screenshotDisableError = null
-                    } else {
-                        screenshotDisableError = result.errorMessageOrNull(credentialKind)
+                if (!screenshotDisableBusy) {
+                    screenshotDisableBusy = true
+                    val gen = container.sensitiveKeyManager.unlockGeneration()
+                    scope.launch {
+                        try {
+                            val result = withContext(Dispatchers.Default) {
+                                container.credentialRepository.verify(pin.toCharArray())
+                            }
+                            if (!container.sensitiveKeyManager.isUnlocked() ||
+                                container.sensitiveKeyManager.unlockGeneration() != gen
+                            ) {
+                                showScreenshotDisableConfirm = false
+                                return@launch
+                            }
+                            if (result is PinVerifyResult.Success) {
+                                container.secureSettingRepository.putBoolean(
+                                    SecureSettingRepository.KEY_SCREENSHOT_PROTECTION,
+                                    false,
+                                )
+                                showScreenshotDisableConfirm = false
+                                screenshotDisableError = null
+                            } else {
+                                screenshotDisableError = result.errorMessageOrNull(credentialKind)
+                            }
+                        } finally {
+                            screenshotDisableBusy = false
+                        }
                     }
                 }
             },
@@ -725,17 +760,31 @@ fun SecuritySettingsScreen(
                 adminDisableError = null
             },
             onConfirm = { pin ->
-                scope.launch {
-                    val result = withContext(Dispatchers.Default) {
-                        container.credentialRepository.verify(pin.toCharArray())
-                    }
-                    if (result is PinVerifyResult.Success) {
-                        AntiTheftProtection.disable(context, container.appLockRepository)
-                        isAdminActive = false
-                        showAdminDisableConfirm = false
-                        adminDisableError = null
-                    } else {
-                        adminDisableError = result.errorMessageOrNull(credentialKind)
+                if (!adminDisableBusy) {
+                    adminDisableBusy = true
+                    val gen = container.sensitiveKeyManager.unlockGeneration()
+                    scope.launch {
+                        try {
+                            val result = withContext(Dispatchers.Default) {
+                                container.credentialRepository.verify(pin.toCharArray())
+                            }
+                            if (!container.sensitiveKeyManager.isUnlocked() ||
+                                container.sensitiveKeyManager.unlockGeneration() != gen
+                            ) {
+                                showAdminDisableConfirm = false
+                                return@launch
+                            }
+                            if (result is PinVerifyResult.Success) {
+                                AntiTheftProtection.disable(context, container.appLockRepository)
+                                isAdminActive = false
+                                showAdminDisableConfirm = false
+                                adminDisableError = null
+                            } else {
+                                adminDisableError = result.errorMessageOrNull(credentialKind)
+                            }
+                        } finally {
+                            adminDisableBusy = false
+                        }
                     }
                 }
             },

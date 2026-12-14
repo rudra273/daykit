@@ -169,6 +169,7 @@ fun DeviceManagerScreen(
     var savedFolderName by remember { mutableStateOf(AppPreferences.deviceManagerFolderName) }
     var scanResult by remember { mutableStateOf<FolderScanResult?>(null) }
     var loadingFiles by remember { mutableStateOf(false) }
+    var folderScanJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var fileToDelete by remember { mutableStateOf<FileInsight?>(null) }
 
     fun showMessage(text: String) {
@@ -176,20 +177,29 @@ fun DeviceManagerScreen(
     }
 
     fun scanFolder(treeUri: Uri, silentOnFailure: Boolean = false) {
+        folderScanJob?.cancel()
         loadingFiles = true
-        scope.launch {
-            runCatching { DeviceReader.largestFiles(context, treeUri) }
-                .onSuccess { result ->
-                    scanResult = result
-                    savedFolderName = result.folderName
-                    AppPreferences.deviceManagerFolderName = result.folderName
-                    selectedFileCategory = null
+        lateinit var job: kotlinx.coroutines.Job
+        job = scope.launch {
+            try {
+                runCatching { DeviceReader.largestFiles(context, treeUri) }
+                    .onSuccess { result ->
+                        scanResult = result
+                        savedFolderName = result.folderName
+                        AppPreferences.deviceManagerFolderName = result.folderName
+                        selectedFileCategory = null
+                    }
+                    .onFailure { error ->
+                        if (error is kotlinx.coroutines.CancellationException) throw error
+                        if (!silentOnFailure) showMessage("Could not scan that folder.")
+                    }
+            } finally {
+                if (folderScanJob === job) {
+                    loadingFiles = false
                 }
-                .onFailure {
-                    if (!silentOnFailure) showMessage("Could not scan that folder.")
-                }
-            loadingFiles = false
+            }
         }
+        folderScanJob = job
     }
 
     // Refresh metrics when returning from Android Settings (e.g., after granting Usage Access).
@@ -335,7 +345,8 @@ fun DeviceManagerScreen(
                         onSelectCategory = { selectedFileCategory = it },
                         onChooseFolder = {
                             onExpectActivityResult()
-                            folderPicker.launch(null)
+                            runCatching { folderPicker.launch(null) }
+                                .onFailure { showMessage("Could not open folder picker.") }
                         },
                         onRescan = {
                             savedFolderUri?.let { raw ->
@@ -382,12 +393,17 @@ fun DeviceManagerScreen(
                     outcome
                         .onSuccess { deleted ->
                             if (deleted) {
-                                scanResult = scanResult?.let { current ->
+                                val updated = scanResult?.let { current ->
                                     current.copy(
                                         files = current.files.filterNot { it.uri == file.uri },
                                         totalFilesScanned = (current.totalFilesScanned - 1).coerceAtLeast(0),
                                         totalBytesScanned = (current.totalBytesScanned - file.bytes).coerceAtLeast(0L),
                                     )
+                                }
+                                scanResult = updated
+                                val activeCategory = selectedFileCategory
+                                if (activeCategory != null && updated?.files?.none { it.category == activeCategory } == true) {
+                                    selectedFileCategory = null
                                 }
                                 showMessage("Deleted ${file.name}")
                             } else {

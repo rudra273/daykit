@@ -42,12 +42,13 @@ class PinHardwareBinding(
         when (info.securityLevel) {
             KeyProperties.SECURITY_LEVEL_STRONGBOX -> "StrongBox"
             KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT -> "TEE"
+            KeyProperties.SECURITY_LEVEL_UNKNOWN_SECURE -> "Hardware"
             KeyProperties.SECURITY_LEVEL_SOFTWARE -> "Software"
             else -> "Unverified"
         }
     }.getOrDefault("Unavailable")
 
-    fun verifiedHardware() = securityLevel() in setOf("StrongBox", "TEE")
+    fun verifiedHardware() = securityLevel() in setOf("StrongBox", "TEE", "Hardware")
 
     fun clear() {
         runCatching { keyStore().deleteEntry(keyAlias) }

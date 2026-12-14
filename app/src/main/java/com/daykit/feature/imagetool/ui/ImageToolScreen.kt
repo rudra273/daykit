@@ -236,7 +236,8 @@ fun ImageToolScreen(container: AppContainer, onBack: () -> Unit) {
     }
 
     val outputName = source?.let { ImageMath.outputFileName(it.name, format) } ?: "image.${format.extension}"
-    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(format.mime)) { dest ->
+    val saveContract = remember(format.mime) { ActivityResultContracts.CreateDocument(format.mime) }
+    val saveLauncher = rememberLauncherForActivityResult(saveContract) { dest ->
         val bytes = result?.bytes ?: return@rememberLauncherForActivityResult
         if (dest == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -251,12 +252,22 @@ fun ImageToolScreen(container: AppContainer, onBack: () -> Unit) {
 
     fun launchSinglePicker() {
         container.sensitiveKeyManager.expectingActivityResult = true
-        pickSingleLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        runCatching {
+            pickSingleLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }.onFailure {
+            container.sensitiveKeyManager.expectingActivityResult = false
+            message("Could not open photo picker")
+        }
     }
 
     fun launchBatchPicker() {
         container.sensitiveKeyManager.expectingActivityResult = true
-        pickBatchLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        runCatching {
+            pickBatchLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }.onFailure {
+            container.sensitiveKeyManager.expectingActivityResult = false
+            message("Could not open photo picker")
+        }
     }
 
     fun processSingle() {
@@ -798,7 +809,12 @@ fun ImageToolScreen(container: AppContainer, onBack: () -> Unit) {
                                 leadingIcon = { Icon(Icons.Rounded.Save, null, Modifier.size(16.dp)) },
                                 onClick = {
                                     container.sensitiveKeyManager.expectingActivityResult = true
-                                    saveLauncher.launch(outputName)
+                                    runCatching {
+                                        saveLauncher.launch(outputName)
+                                    }.onFailure {
+                                        container.sensitiveKeyManager.expectingActivityResult = false
+                                        message("Could not open file saver")
+                                    }
                                 },
                             )
                             SecondaryButton(

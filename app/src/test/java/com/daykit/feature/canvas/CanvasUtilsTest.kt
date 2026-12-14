@@ -444,6 +444,16 @@ class CanvasUtilsTest {
     }
 
     @Test
+    fun featuredWallpaperOrder() {
+        assertEquals(
+            listOf("Orbital Horizon", "Singularity", "ONE DAY", "Midnight Garage", "Ghost Samurai", "Velvet"),
+            WallpaperPreset.entries.filter { it.isFeatured }.map { it.title },
+        )
+        val regular = WallpaperPreset.entries.filter { !it.isFeatured && !it.hasShaderStudio }
+        assertTrue(regular.map { it.title }.containsAll(listOf("Midnight Signal", "Koi", "Deep Blue", "Silent Peaks")))
+    }
+
+    @Test
     fun orbitalHorizonIsFeaturedAndPassesAgslAndConfigContracts() {
         assertEquals(WallpaperPreset.LIVE_ORBITAL_HORIZON, WallpaperPreset.entries.first())
         assertTrue(WallpaperPreset.LIVE_ORBITAL_HORIZON.isFeatured)

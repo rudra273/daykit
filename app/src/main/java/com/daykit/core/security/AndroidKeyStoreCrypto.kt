@@ -5,6 +5,7 @@ import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.ProviderException
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -65,6 +66,8 @@ class AndroidKeyStoreCrypto(
             throw KeyUnavailableException("The device keystore key is unusable.", e)
         } catch (e: AEADBadTagException) {
             throw KeyUnavailableException("Stored data could not be authenticated.", e)
+        } catch (e: ProviderException) {
+            throw KeyUnavailableException("The device keystore is unavailable.", e)
         }
     }
 

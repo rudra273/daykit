@@ -1,5 +1,6 @@
 package com.daykit.feature.dns.ui
 
+import java.util.Locale
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -12,6 +13,18 @@ class DnsHostValidationTest {
         assertTrue(isValidPrivateDnsHost("dns.google"))
         assertTrue(isValidPrivateDnsHost("1dot1dot1dot1.cloudflare-dns.com"))
         assertTrue(isValidPrivateDnsHost("DNS.QUAD9.NET"))
+    }
+
+    @Test
+    fun acceptsUppercaseIUnderTurkishLocale() {
+        val previous = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+            assertTrue(isValidPrivateDnsHost("NEXTDNS.IO"))
+            assertTrue(isValidPrivateDnsHost("1DOT1DOT1DOT1.CLOUDFLARE-DNS.COM"))
+        } finally {
+            Locale.setDefault(previous)
+        }
     }
 
     @Test

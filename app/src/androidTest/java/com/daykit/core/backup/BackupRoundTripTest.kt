@@ -392,6 +392,47 @@ class BackupRoundTripTest {
         }
     }
 
+    @Test
+    fun legacyV1EventLightBackupStillVerifiesAndRestores() = runBlocking {
+        val target = Install()
+        try {
+            val payload = JSONObject()
+                .put("formatVersion", 1)
+                .put("exportedAtMillis", 1_700_000_000_000L)
+                .put(
+                    "tools",
+                    JSONObject()
+                        .put(
+                            BackupToolKeys.KEY_STORE,
+                            JSONObject().put("schemaVersion", 2).put("payload", fixtures.getValue(BackupToolKeys.KEY_STORE)),
+                        )
+                        .put(
+                            BackupToolKeys.EVENT_LIGHT,
+                            JSONObject()
+                                .put("schemaVersion", 1)
+                                .put(
+                                    "payload",
+                                    JSONObject()
+                                        .put("colorArgb", -1)
+                                        .put("thicknessDp", 48.0)
+                                        .put("brightness", 1.0)
+                                        .put("opacity", 0.9),
+                                ),
+                        ),
+                )
+            val encrypted = crypto.encrypt(payload, PASSWORD.toCharArray()).toString()
+            val preview = target.restore.verify(encrypted, PASSWORD.toCharArray())
+            assertTrue(target.restore.restore(preview, includeSettings = true))
+            assertEquals(1, target.db.keyStoreEntryDao().getAll().size)
+            val restored = com.daykit.feature.eventlight.data.EventLightStore.get(target.isolated)
+            assertEquals(com.daykit.feature.eventlight.data.EVENT_LIGHT_MAX_THICKNESS_DP, restored.thicknessDp, 0.001f)
+            assertEquals(com.daykit.feature.eventlight.data.EVENT_LIGHT_DEFAULT_COLOR_TEMP, restored.colorTemp, 0.001f)
+        } finally {
+            target.db.close()
+            target.root.deleteRecursively()
+        }
+    }
+
     /** One independent "phone": its own in-memory DB, session key and contributors. */
     private inner class Install {
         val db: DayKitDatabase = Room.inMemoryDatabaseBuilder(context, DayKitDatabase::class.java)

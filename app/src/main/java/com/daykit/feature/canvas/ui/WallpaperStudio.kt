@@ -134,20 +134,22 @@ import com.daykit.feature.dailywidgets.DailyWidgetStyle
 import com.daykit.feature.dailywidgets.DailyWidgetType
 import com.daykit.feature.dailywidgets.SolarArcState
 import com.daykit.feature.dailywidgets.StepsChartState
-import com.daykit.feature.dailywidgets.WallpaperLayoutPrefs
 import com.daykit.feature.dailywidgets.WallpaperWidgetSlot
 import com.daykit.feature.dailywidgets.WidgetSurfaceTheme
 import com.daykit.feature.wallpaper.BlackHoleConfig
 import com.daykit.feature.wallpaper.BlackHolePalette
-import com.daykit.feature.wallpaper.BlackHolePrefs
 import com.daykit.feature.wallpaper.LiquidGlassWallpaperRenderer
 import com.daykit.feature.wallpaper.OrbitalCountries
 import com.daykit.feature.wallpaper.OrbitalHorizonConfig
-import com.daykit.feature.wallpaper.OrbitalHorizonPrefs
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.TextButton
+import com.daykit.feature.wallpaper.SignalEffect
+import com.daykit.feature.wallpaper.OneDay
+import com.daykit.feature.wallpaper.KoiPond
+import com.daykit.feature.wallpaper.SceneMotion
+import com.daykit.feature.wallpaper.GarageEffect
 import com.daykit.feature.wallpaper.VelvetEffect
 import com.daykit.feature.wallpaper.ShaderWallpaperConfig
-import com.daykit.feature.wallpaper.ShaderWallpaperPrefs
 import com.daykit.feature.wallpaper.ShaderWallpaperRegistry
 import com.daykit.feature.wallpaper.ShaderWallpaperSpec
 import com.daykit.feature.wallpaper.WallpaperPreset
@@ -184,8 +186,11 @@ private enum class BlackHoleTuneParam(val label: String) {
 
 private fun isBackdropTunable(preset: WallpaperPreset?, hasPhoto: Boolean): Boolean {
     if (preset == null) return hasPhoto
-    return preset == WallpaperPreset.LIVE_ORBITAL_HORIZON ||
+    return preset in SceneMotion.groups || preset == WallpaperPreset.LIVE_MIDNIGHT_SIGNAL ||
+        preset == WallpaperPreset.LIVE_ONE_DAY ||
+        preset == WallpaperPreset.LIVE_ORBITAL_HORIZON ||
         preset == WallpaperPreset.LIVE_BLACK_HOLE ||
+        preset == WallpaperPreset.LIVE_MIDNIGHT_GARAGE ||
         preset == WallpaperPreset.LIVE_VELVET ||
         preset.hasShaderStudio
 }
@@ -199,6 +204,7 @@ private fun isBackdropTunable(preset: WallpaperPreset?, hasPhoto: Boolean): Bool
  */
 @Composable
 fun WallpaperStudioScreen(
+    preview: String? = null,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -222,18 +228,28 @@ fun WallpaperStudioScreen(
     val snapshot = remember(refreshTrigger) { WeatherPrefs.loadSnapshot(context) }
     val useFahrenheit = remember(refreshTrigger) { WeatherPrefs.useFahrenheit(context) }
 
-    var hasWallpaperPhoto by remember { mutableStateOf(WeatherPrefs.hasWallpaperPhoto(context)) }
-    var photoVersion by remember { mutableLongStateOf(WeatherPrefs.wallpaperPhotoVersion(context)) }
-    var selectedPreset by remember {
-        mutableStateOf(WallpaperPreset.fromId(WeatherPrefs.wallpaperPresetId(context)))
+    val draft = remember { WallpaperDraft(context, preview) }
+    DisposableEffect(draft) { onDispose { draft.discard() } }
+    val hasWallpaperPhoto by draft.hasPhoto
+    var photoVersion by remember { mutableLongStateOf(0L) }
+    var selectedPreset by draft.preset
+    var onlyOnFirstPage by draft.firstPage
+    var wallpaperDim by draft.dim
+    var previewDays by remember(selectedPreset) { mutableIntStateOf(0) }
+    var signalEffects by draft.signalEffects
+    var signalPlaying by remember(selectedPreset) { mutableStateOf(true) }
+    var scenes by draft.scenes
+    val sceneMotion = scenes[selectedPreset].orEmpty()
+    fun updateScene(next: Set<SceneMotion>) {
+        val preset = selectedPreset ?: return
+        scenes = scenes + (preset to next)
     }
-    var onlyOnFirstPage by remember { mutableStateOf(WeatherPrefs.onlyOnFirstPage(context)) }
-    var wallpaperDim by remember { mutableFloatStateOf(WeatherPrefs.wallpaperDim(context)) }
-    var velvetEffects by remember { mutableStateOf(VelvetEffect.load(context)) }
-    var blackHoleConfig by remember { mutableStateOf(BlackHolePrefs.load(context)) }
-    var orbitalConfig by remember { mutableStateOf(OrbitalHorizonPrefs.load(context)) }
-    var shaderConfigs by remember { mutableStateOf(ShaderWallpaperPrefs.loadAll(context)) }
-    var slots by remember { mutableStateOf(WallpaperLayoutPrefs.loadSlots(context)) }
+    var garageEffects by draft.garage
+    var velvetEffects by draft.velvet
+    var blackHoleConfig by draft.blackHole
+    var orbitalConfig by draft.orbital
+    var shaderConfigs by draft.shaders
+    var slots by draft.slots
     var selectedUid by remember { mutableStateOf<String?>(null) }
 
     var dockMode by rememberSaveable {
@@ -283,9 +299,12 @@ fun WallpaperStudioScreen(
     val weatherRenderer = remember { WeatherGlassRenderer() }
 
     var liveAnimSeconds by remember { mutableFloatStateOf(0f) }
-    val stillVelvet = selectedPreset == WallpaperPreset.LIVE_VELVET && velvetEffects.isEmpty()
-    LaunchedEffect(selectedPreset, reduceMotion, stillVelvet) {
-        if (selectedPreset?.isLive == true && !reduceMotion && !stillVelvet) {
+    val stillBackdrop = (selectedPreset in SceneMotion.groups && sceneMotion.isEmpty()) ||
+        (selectedPreset == WallpaperPreset.LIVE_MIDNIGHT_GARAGE && garageEffects.isEmpty()) ||
+        (selectedPreset == WallpaperPreset.LIVE_VELVET && velvetEffects.isEmpty()) ||
+        (selectedPreset == WallpaperPreset.LIVE_MIDNIGHT_SIGNAL && signalEffects.none { it != SignalEffect.SYNC })
+    LaunchedEffect(selectedPreset, reduceMotion, stillBackdrop) {
+        if (selectedPreset?.isLive == true && !reduceMotion && !stillBackdrop) {
             var startNanos = 0L
             while (true) {
                 withFrameNanos { frameNanos ->
@@ -335,9 +354,8 @@ fun WallpaperStudioScreen(
     var photoThumbBitmap by remember { mutableStateOf<Bitmap?>(null) }
     DisposableEffect(Unit) {
         onDispose {
-            previewBgBitmap?.recycle()
-            previewBlurBitmap?.recycle()
-            photoThumbBitmap?.recycle()
+            // Release references without calling Bitmap.recycle(): Compose RenderThread
+            // may still draw recorded DisplayLists during navigation exit animations.
             previewBgBitmap = null
             previewBlurBitmap = null
             photoThumbBitmap = null
@@ -351,7 +369,7 @@ fun WallpaperStudioScreen(
                 LiquidGlassWallpaperRenderer.renderBitmap(preset, 540, 1170)
             }
             hasWallpaperPhoto -> withContext(Dispatchers.IO) {
-                val file = WeatherPrefs.wallpaperPhotoFile(context)
+                val file = draft.photoFile
                 if (file.exists()) {
                     val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
                     runCatching { BitmapFactory.decodeFile(file.absolutePath, opts) }.getOrNull()
@@ -370,7 +388,7 @@ fun WallpaperStudioScreen(
         }
         val nextThumb = if (hasWallpaperPhoto) {
             withContext(Dispatchers.IO) {
-                val file = WeatherPrefs.wallpaperPhotoFile(context)
+                val file = draft.photoFile
                 if (file.exists()) {
                     val opts = BitmapFactory.Options().apply { inSampleSize = 6 }
                     runCatching { BitmapFactory.decodeFile(file.absolutePath, opts) }.getOrNull()
@@ -381,28 +399,26 @@ fun WallpaperStudioScreen(
         } else {
             null
         }
-        val oldBg = previewBgBitmap
-        val oldBlur = previewBlurBitmap
-        val oldThumb = photoThumbBitmap
         previewBgBitmap = nextBg
         previewBlurBitmap = nextBlur
         photoThumbBitmap = nextThumb
-        if (oldBg !== nextBg) oldBg?.recycle()
-        if (oldBlur !== nextBlur) oldBlur?.recycle()
-        if (oldThumb !== nextThumb) oldThumb?.recycle()
     }
 
+    var loadingPhoto by remember { mutableStateOf(false) }
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val ok = WeatherPrefs.importWallpaperPhoto(context, uri)
+                loadingPhoto = true
+                val ok = try {
+                    draft.pick(uri)
+                } finally {
+                    loadingPhoto = false
+                }
                 if (ok) {
-                    hasWallpaperPhoto = true
-                    selectedPreset = null
-                    photoVersion = WeatherPrefs.wallpaperPhotoVersion(context)
-                    showSnack("Wallpaper photo updated")
+                    photoVersion++
+                    showSnack("Photo preview ready")
                 } else {
                     showSnack("Could not load selected photo")
                 }
@@ -412,23 +428,31 @@ fun WallpaperStudioScreen(
 
     fun launchPhotoPicker() {
         markExpectingActivityResult(context)
-        photoPickerLauncher.launch(
-            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-        )
+        runCatching {
+            photoPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+            )
+        }.onFailure {
+            showSnack("Could not open photo picker")
+        }
+    }
+
+    var pickerRequested by rememberSaveable { mutableStateOf(preview == WallpaperDraft.PICK_PHOTO) }
+    LaunchedEffect(pickerRequested) {
+        if (pickerRequested) {
+            pickerRequested = false
+            launchPhotoPicker()
+        }
     }
 
     fun selectPreset(preset: WallpaperPreset) {
         selectedPreset = preset
         activeShaderParamIdx = 0
-        WeatherPrefs.setWallpaperPreset(context, preset.id)
-        photoVersion = WeatherPrefs.wallpaperPhotoVersion(context)
     }
 
     fun selectPhotoBackdrop() {
         if (hasWallpaperPhoto) {
             selectedPreset = null
-            WeatherPrefs.setWallpaperPreset(context, null)
-            photoVersion = WeatherPrefs.wallpaperPhotoVersion(context)
         } else {
             launchPhotoPicker()
         }
@@ -437,13 +461,11 @@ fun WallpaperStudioScreen(
     fun updateBlackHole(transform: (BlackHoleConfig) -> BlackHoleConfig) {
         val next = transform(blackHoleConfig).clamped()
         blackHoleConfig = next
-        BlackHolePrefs.save(context, next)
     }
 
     fun updateOrbitalConfig(transform: (OrbitalHorizonConfig) -> OrbitalHorizonConfig) {
         val next = transform(orbitalConfig).clamped()
         orbitalConfig = next
-        OrbitalHorizonPrefs.save(context, next)
     }
 
     fun updateShaderConfig(
@@ -454,50 +476,53 @@ fun WallpaperStudioScreen(
         val current = shaderConfigs[preset] ?: spec.defaultConfig()
         val next = transform(current).clamped()
         shaderConfigs = shaderConfigs + (preset to next)
-        ShaderWallpaperPrefs.save(context, preset, next)
     }
 
     fun updateVelvet(next: Set<VelvetEffect>) {
         velvetEffects = next
-        VelvetEffect.save(context, next)
     }
 
     fun resetActiveWallpaperTuning() {
         when {
+            selectedPreset == WallpaperPreset.LIVE_MIDNIGHT_SIGNAL -> {
+                signalEffects = SignalEffect.defaults
+                signalPlaying = true
+            }
+            selectedPreset == WallpaperPreset.LIVE_ONE_DAY -> previewDays = 0
+            selectedPreset in SceneMotion.groups -> updateScene(SceneMotion.groups[selectedPreset].orEmpty().toSet())
+            selectedPreset == WallpaperPreset.LIVE_MIDNIGHT_GARAGE -> garageEffects = GarageEffect.defaults
             selectedPreset == WallpaperPreset.LIVE_VELVET -> {
                 updateVelvet(VelvetEffect.defaults)
                 showSnack("Velvet effects reset")
             }
             selectedPreset == WallpaperPreset.LIVE_ORBITAL_HORIZON -> {
-                orbitalConfig = OrbitalHorizonPrefs.reset(context)
+                orbitalConfig = OrbitalHorizonConfig()
                 activeOrbitalParam = OrbitalTuneParam.TIME
                 showSnack("Orbital Horizon reset to live Earth default")
             }
             selectedPreset == WallpaperPreset.LIVE_BLACK_HOLE -> {
-                blackHoleConfig = BlackHolePrefs.reset(context)
+                blackHoleConfig = BlackHoleConfig()
                 showSnack("Black Hole reset to Gargantua default")
             }
             selectedPreset?.hasShaderStudio == true -> {
                 val p = selectedPreset!!
-                val reset = ShaderWallpaperPrefs.reset(context, p)
+                val reset = ShaderWallpaperRegistry.specFor(p)?.defaultConfig() ?: return
                 shaderConfigs = shaderConfigs + (p to reset)
                 showSnack("${p.title} reset to defaults")
             }
             selectedPreset == null && hasWallpaperPhoto -> {
                 wallpaperDim = 0f
-                WeatherPrefs.setWallpaperDim(context, 0f)
                 showSnack("Photo dim reset")
             }
         }
     }
 
-    fun persistSlots(next: List<WallpaperWidgetSlot>) {
+    fun updateSlots(next: List<WallpaperWidgetSlot>) {
         slots = next
-        WallpaperLayoutPrefs.saveSlots(context, next)
     }
 
     fun updateSlot(uid: String, transform: (WallpaperWidgetSlot) -> WallpaperWidgetSlot) {
-        persistSlots(slots.map { if (it.uid == uid) transform(it) else it })
+        updateSlots(slots.map { if (it.uid == uid) transform(it) else it })
     }
 
     fun addWidget(type: DailyWidgetType) {
@@ -512,13 +537,13 @@ fun WallpaperStudioScreen(
             centerY = chosenY,
             widthFraction = type.defaultWidthFraction,
         )
-        persistSlots(slots + newSlot)
+        updateSlots(slots + newSlot)
         selectedUid = newSlot.uid
     }
 
     fun removeSlot(uid: String) {
         val next = slots.filterNot { it.uid == uid }
-        persistSlots(next)
+        updateSlots(next)
         if (selectedUid == uid) {
             selectedUid = null
         }
@@ -542,7 +567,12 @@ fun WallpaperStudioScreen(
                     previewBgBitmap = previewBgBitmap,
                     previewBlurBitmap = previewBlurBitmap,
                     wallpaperDim = wallpaperDim,
+                    previewDays = previewDays,
                     liveAnimSeconds = liveAnimSeconds,
+                    signalEffects = signalEffects,
+                    signalPlaying = signalPlaying,
+                    sceneMotion = sceneMotion,
+                    garageEffects = garageEffects,
                     velvetEffects = velvetEffects,
                     blackHoleConfig = blackHoleConfig,
                     orbitalConfig = orbitalConfig,
@@ -609,7 +639,6 @@ fun WallpaperStudioScreen(
                     StudioTopBar(
                         title = selectedPreset?.title ?: if (hasWallpaperPhoto) "My Photo" else "Wallpaper Studio",
                         subtitle = selectedPreset?.subtitle ?: "Custom Photo",
-                        isLiveActive = isLiveActive,
                         widgetCount = slots.size,
                         showSafeZones = showSafeZones,
                         onBack = onBack,
@@ -630,7 +659,12 @@ fun WallpaperStudioScreen(
                         previewBgBitmap = previewBgBitmap,
                         previewBlurBitmap = previewBlurBitmap,
                         wallpaperDim = wallpaperDim,
+                        previewDays = previewDays,
                         liveAnimSeconds = liveAnimSeconds,
+                        signalEffects = signalEffects,
+                        signalPlaying = signalPlaying,
+                        sceneMotion = sceneMotion,
+                        garageEffects = garageEffects,
                         velvetEffects = velvetEffects,
                         blackHoleConfig = blackHoleConfig,
                         orbitalConfig = orbitalConfig,
@@ -740,7 +774,20 @@ fun WallpaperStudioScreen(
                                                     orbitalConfig = orbitalConfig,
                                                     activeOrbitalParam = activeOrbitalParam,
                                                     blackHoleConfig = blackHoleConfig,
+                                                    signalEffects = signalEffects,
+                                                    signalPlaying = signalPlaying,
+                                                    sceneMotion = sceneMotion,
+                                                    garageEffects = garageEffects,
                                                     velvetEffects = velvetEffects,
+                                                    previewDays = previewDays,
+                                                    onPreviewDays = { previewDays = it },
+                                                    onSignalEffects = {
+                                                        signalEffects = it
+                                                        if (SignalEffect.SYNC !in it) signalPlaying = true
+                                                    },
+                                                    onSignalPlaying = { signalPlaying = it },
+                                                    onSceneMotion = ::updateScene,
+                                                    onGarageEffects = { garageEffects = it },
                                                     onUpdateVelvet = ::updateVelvet,
                                                     activeBhParam = activeBhParam,
                                                     shaderConfigs = shaderConfigs,
@@ -756,13 +803,10 @@ fun WallpaperStudioScreen(
                                                     onUpdateShader = ::updateShaderConfig,
                                                     onChangeDim = { nextDim ->
                                                         wallpaperDim = nextDim
-                                                        WeatherPrefs.setWallpaperDim(context, nextDim)
                                                     },
                                                     onPickPhoto = ::launchPhotoPicker,
                                                     onClearPhoto = {
-                                                        WeatherPrefs.clearWallpaperPhoto(context)
-                                                        hasWallpaperPhoto = false
-                                                        photoVersion = WeatherPrefs.wallpaperPhotoVersion(context)
+                                                        draft.removePhoto()
                                                     },
                                                     onResetActive = ::resetActiveWallpaperTuning,
                                                     onSwitchToWidgets = { dockMode = StudioDockMode.WIDGETS },
@@ -776,7 +820,7 @@ fun WallpaperStudioScreen(
                                                     onSelectSlot = { selectedUid = it },
                                                     onRemoveSlot = ::removeSlot,
                                                     onClearAll = {
-                                                        persistSlots(emptyList())
+                                                        updateSlots(emptyList())
                                                         selectedUid = null
                                                     },
                                                 )
@@ -805,17 +849,29 @@ fun WallpaperStudioScreen(
                                 modifier = Modifier.size(18.dp),
                             )
                         },
-                        enabled = !isApplying,
+                        enabled = !isApplying && !loadingPhoto,
                         onClick = {
                             scope.launch {
                                 isApplying = true
-                                applyWallpaperSelection(
-                                    context = context,
-                                    selectedPreset = selectedPreset,
-                                    hasWidgets = slots.isNotEmpty(),
-                                    onShowMessage = ::showSnack,
-                                )
-                                isApplying = false
+                                try {
+                                    val preset = selectedPreset
+                                    val hasWidgets = slots.isNotEmpty()
+                                    if (applyAsStaticDirect) {
+                                        if (applyWallpaperSelection(context, preset, hasWidgets, ::showSnack)) {
+                                            if (!withContext(Dispatchers.IO) { draft.publish() }) {
+                                                showSnack("Could not save photo changes")
+                                            }
+                                        }
+                                    } else if (!withContext(Dispatchers.IO) { draft.publish() }) {
+                                        showSnack("Could not save photo changes")
+                                    } else if (isDayKitLiveWallpaperActive(context)) {
+                                        showSnack("Live wallpaper updated")
+                                    } else {
+                                        applyWallpaperSelection(context, preset, hasWidgets, ::showSnack)
+                                    }
+                                } finally {
+                                    isApplying = false
+                                }
                                 isLiveActive = isDayKitLiveWallpaperActive(context)
                             }
                         },
@@ -840,7 +896,6 @@ fun WallpaperStudioScreen(
             onDismiss = { showOptionsSheet = false },
             onToggleFirstPage = { next ->
                 onlyOnFirstPage = next
-                WeatherPrefs.setOnlyOnFirstPage(context, next)
             },
             onToggleGuides = { showSafeZones = it },
             onPickPhoto = {
@@ -849,14 +904,12 @@ fun WallpaperStudioScreen(
             },
             onClearPhoto = {
                 showOptionsSheet = false
-                WeatherPrefs.clearWallpaperPhoto(context)
-                hasWallpaperPhoto = false
-                photoVersion = WeatherPrefs.wallpaperPhotoVersion(context)
+                draft.removePhoto()
                 showSnack("Custom photo cleared")
             },
             onClearWidgets = {
                 showOptionsSheet = false
-                persistSlots(emptyList())
+                updateSlots(emptyList())
                 selectedUid = null
                 showSnack("Cleared wallpaper widgets")
             },
@@ -924,7 +977,6 @@ fun WallpaperStudioScreen(
 private fun StudioTopBar(
     title: String,
     subtitle: String,
-    isLiveActive: Boolean,
     widgetCount: Int,
     showSafeZones: Boolean,
     onBack: () -> Unit,
@@ -959,29 +1011,13 @@ private fun StudioTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                if (isLiveActive) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(ext.success),
-                    )
-                    Text(
-                        text = if (widgetCount > 0) "Active · $widgetCount widget${if (widgetCount == 1) "" else "s"}" else "Active on Home",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ext.success,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                } else {
-                    Text(
-                        text = if (widgetCount > 0) "$subtitle · $widgetCount widget${if (widgetCount == 1) "" else "s"}" else subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ext.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(
+                    text = if (widgetCount > 0) "Preview · $widgetCount widgets" else "Preview · $subtitle",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
 
@@ -1049,6 +1085,11 @@ private fun InteractiveWallpaperStage(
     previewBlurBitmap: Bitmap?,
     wallpaperDim: Float,
     liveAnimSeconds: Float,
+    previewDays: Int,
+    signalEffects: Set<SignalEffect>,
+    signalPlaying: Boolean,
+    sceneMotion: Set<SceneMotion>,
+    garageEffects: Set<GarageEffect>,
     velvetEffects: Set<VelvetEffect>,
     blackHoleConfig: BlackHoleConfig,
     orbitalConfig: OrbitalHorizonConfig,
@@ -1080,6 +1121,10 @@ private fun InteractiveWallpaperStage(
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val pond = remember(selectedPreset, sceneMotion) {
+        if (selectedPreset == WallpaperPreset.LIVE_KOI) KoiPond() else null
+    }
+    val sceneTime by rememberUpdatedState(liveAnimSeconds)
     val latestOnTapStage by rememberUpdatedState(onTapStage)
     val latestOnSelectSlot by rememberUpdatedState(onSelectSlot)
     val latestOnRemoveSlot by rememberUpdatedState(onRemoveSlot)
@@ -1095,6 +1140,16 @@ private fun InteractiveWallpaperStage(
                     1.0f to Color(0xFF0C141E),
                 ),
             )
+            .pointerInput(pond, reduceMotion) {
+                if (pond != null && !reduceMotion) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val hit = awaitPointerEvent().changes.firstOrNull { it.pressed } ?: continue
+                            pond.point(hit.position.x/size.width, hit.position.y/size.height, sceneTime)
+                        }
+                    }
+                }
+            }
             .pointerInput(Unit) {
                 detectTapGestures { latestOnTapStage() }
             },
@@ -1107,6 +1162,10 @@ private fun InteractiveWallpaperStage(
         val bg = previewBgBitmap
         val blurredBg = previewBlurBitmap
         if (activeLivePreset != null) {
+            val previewMillis = remember(minuteNowMillis, previewDays) {
+                java.time.Instant.ofEpochMilli(minuteNowMillis).atZone(java.time.ZoneId.systemDefault())
+                    .plusDays(previewDays.toLong()).toInstant().toEpochMilli()
+            }
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawIntoCanvas { canvas ->
                     LiquidGlassWallpaperRenderer.draw(
@@ -1115,13 +1174,20 @@ private fun InteractiveWallpaperStage(
                         width = size.width,
                         height = size.height,
                         timeSeconds = liveAnimSeconds,
+                        pond = pond,
+                        signalEffects = signalEffects,
+                        signalPlaying = signalPlaying,
+                        sceneMotion = if (reduceMotion && pond != null) emptySet() else sceneMotion,
+                        garageEffects = garageEffects,
                         velvetEffects = velvetEffects,
                         blackHoleConfig = blackHoleConfig,
                         orbitalConfig = orbitalConfig,
                         shaderConfig = shaderConfigs[activeLivePreset],
                         pageOffset = 0.5f,
                         solarProgress = solarState.curveProgress,
-                        nowUtcMillis = if (reduceMotion) minuteNowMillis else System.currentTimeMillis(),
+                        nowUtcMillis = if (activeLivePreset == WallpaperPreset.LIVE_ONE_DAY) {
+                            previewMillis
+                        } else if (reduceMotion) minuteNowMillis else System.currentTimeMillis(),
                         weatherLat = if (snapshot.isLiveSynced) snapshot.latitude else null,
                         weatherLon = if (snapshot.isLiveSynced) snapshot.longitude else null,
                         weatherCity = if (snapshot.isLiveSynced) snapshot.city else null,
@@ -1774,7 +1840,17 @@ private fun StudioBackdropQuickStrip(
 
 @Composable
 private fun StudioTunePanel(
+    signalEffects: Set<SignalEffect>,
+    signalPlaying: Boolean,
+    sceneMotion: Set<SceneMotion>,
+    garageEffects: Set<GarageEffect>,
     velvetEffects: Set<VelvetEffect>,
+    previewDays: Int,
+    onPreviewDays: (Int) -> Unit,
+    onSignalEffects: (Set<SignalEffect>) -> Unit,
+    onSignalPlaying: (Boolean) -> Unit,
+    onSceneMotion: (Set<SceneMotion>) -> Unit,
+    onGarageEffects: (Set<GarageEffect>) -> Unit,
     onUpdateVelvet: (Set<VelvetEffect>) -> Unit,
     selectedPreset: WallpaperPreset?,
     hasWallpaperPhoto: Boolean,
@@ -1801,27 +1877,39 @@ private fun StudioTunePanel(
     onSwitchToWidgets: () -> Unit,
 ) {
     when {
-        selectedPreset == WallpaperPreset.LIVE_VELVET -> {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                VelvetEffect.entries.chunked(2).forEach { pair ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        pair.forEach { effect ->
-                            val enabled = effect in velvetEffects
-                            Row(
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                                    .toggleable(enabled, role = Role.Switch) { checked ->
-                                        onUpdateVelvet(if (checked) velvetEffects + effect else velvetEffects - effect)
-                                    },
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(effect.label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
-                                AppSwitch(checked = enabled, onCheckedChange = null)
-                            }
-                        }
-                    }
+        selectedPreset == WallpaperPreset.LIVE_ONE_DAY -> {
+            val date = java.time.Instant.ofEpochMilli(minuteNowMillis)
+                .atZone(java.time.ZoneId.systemDefault()).toLocalDate().plusDays(previewDays.toLong())
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                Text("${date.month.name.take(3)} ${date.dayOfMonth}  ·  ${OneDay.on(date).scene}",
+                    style = MaterialTheme.typography.titleSmall)
+                Row {
+                    TextButton(onClick = { onPreviewDays(previewDays - 1) }) { Text("Previous") }
+                    TextButton(onClick = { onPreviewDays(0) }, enabled = previewDays != 0) { Text("Today") }
+                    TextButton(onClick = { onPreviewDays(previewDays + 1) }) { Text("Next") }
                 }
+                Text("Preview only. The wallpaper changes at local midnight.",
+                    style = MaterialTheme.typography.bodySmall)
             }
         }
+        selectedPreset == WallpaperPreset.LIVE_MIDNIGHT_SIGNAL -> {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (SignalEffect.SYNC in signalEffects) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Preview", style = MaterialTheme.typography.labelMedium)
+                        FilterChipButton(text = "Playing", selected = signalPlaying, onClick = { onSignalPlaying(true) })
+                        FilterChipButton(text = "Paused", selected = !signalPlaying, onClick = { onSignalPlaying(false) })
+                    }
+                }
+                EffectSwitches(SignalEffect.entries, signalEffects, onSignalEffects) { it.label }
+            }
+        }
+        selectedPreset in SceneMotion.groups ->
+            EffectSwitches(SceneMotion.groups[selectedPreset].orEmpty(), sceneMotion, onSceneMotion) { it.label }
+        selectedPreset == WallpaperPreset.LIVE_MIDNIGHT_GARAGE ->
+            EffectSwitches(GarageEffect.entries, garageEffects, onGarageEffects) { it.label }
+        selectedPreset == WallpaperPreset.LIVE_VELVET ->
+            EffectSwitches(VelvetEffect.entries, velvetEffects, onUpdateVelvet) { it.label }
         selectedPreset == WallpaperPreset.LIVE_ORBITAL_HORIZON -> {
             OrbitalHorizonControlsPanel(
                 config = orbitalConfig,
@@ -2674,6 +2762,31 @@ private fun AddWidgetSheetRow(
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.size(18.dp),
             )
+        }
+    }
+}
+
+@Composable
+private fun <T> EffectSwitches(
+    choices: List<T>, selected: Set<T>, onChange: (Set<T>) -> Unit, label: (T) -> String,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        choices.chunked(2).forEach { pair ->
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                pair.forEach { effect ->
+                    val enabled = effect in selected
+                    Row(
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                            .toggleable(enabled, role = Role.Switch) { checked ->
+                                onChange(if (checked) selected + effect else selected - effect)
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(label(effect), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                        AppSwitch(checked = enabled, onCheckedChange = null)
+                    }
+                }
+            }
         }
     }
 }

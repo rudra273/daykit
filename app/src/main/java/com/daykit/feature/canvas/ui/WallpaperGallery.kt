@@ -7,9 +7,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -282,26 +279,26 @@ internal fun rememberProgressiveWallpaperThumbs(
 /**
  * Curated Wallpaper Gallery under Canvas -> Wallpapers.
  * Showcases your active setup hero card alongside categorized portrait collections
- * (Featured Astrophysics, GPU Live Shaders, Minimal & Static, and My Photo).
+ * (Featured, GPU Live Shaders, More Wallpapers, and My Photo).
  * Tapping any wallpaper or Customize opens the Full-Screen Immersive Studio.
  */
 @Composable
 fun WallpaperGallerySection(
     refreshTrigger: Int,
-    onOpenStudio: () -> Unit,
+    onOpenStudio: (String) -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var hasWallpaperPhoto by remember(refreshTrigger) { mutableStateOf(WeatherPrefs.hasWallpaperPhoto(context)) }
-    var photoVersion by remember(refreshTrigger) { mutableLongStateOf(WeatherPrefs.wallpaperPhotoVersion(context)) }
-    var selectedPreset by remember(refreshTrigger) {
+    val hasWallpaperPhoto by remember(refreshTrigger) { mutableStateOf(WeatherPrefs.hasWallpaperPhoto(context)) }
+    val photoVersion by remember(refreshTrigger) { mutableLongStateOf(WeatherPrefs.wallpaperPhotoVersion(context)) }
+    val selectedPreset by remember(refreshTrigger) {
         mutableStateOf(WallpaperPreset.fromId(WeatherPrefs.wallpaperPresetId(context)))
     }
-    var wallpaperDim by remember(refreshTrigger) { mutableFloatStateOf(WeatherPrefs.wallpaperDim(context)) }
-    var slots by remember(refreshTrigger) { mutableStateOf(WallpaperLayoutPrefs.loadSlots(context)) }
+    val wallpaperDim by remember(refreshTrigger) { mutableFloatStateOf(WeatherPrefs.wallpaperDim(context)) }
+    val slots by remember(refreshTrigger) { mutableStateOf(WallpaperLayoutPrefs.loadSlots(context)) }
     val blackHoleConfig = remember(refreshTrigger) { BlackHolePrefs.load(context) }
     val orbitalConfig = remember(refreshTrigger) { OrbitalHorizonPrefs.load(context) }
     val shaderConfigs = remember(refreshTrigger) { ShaderWallpaperPrefs.loadAll(context) }
@@ -337,40 +334,12 @@ fun WallpaperGallerySection(
         }
     }
 
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val ok = WeatherPrefs.importWallpaperPhoto(context, uri)
-                if (ok) {
-                    hasWallpaperPhoto = true
-                    selectedPreset = null
-                    photoVersion = WeatherPrefs.wallpaperPhotoVersion(context)
-                    onOpenStudio()
-                } else {
-                    onShowMessage("Could not load selected photo")
-                }
-            }
-        }
-    }
-
-    fun openPresetInStudio(preset: WallpaperPreset) {
-        selectedPreset = preset
-        WeatherPrefs.setWallpaperPreset(context, preset.id)
-        onOpenStudio()
-    }
-
-    fun launchPhotoPicker() {
-        markExpectingActivityResult(context)
-        photoPickerLauncher.launch(
-            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-        )
-    }
+    fun openPresetInStudio(preset: WallpaperPreset) = onOpenStudio(preset.id)
+    fun launchPhotoPicker() = onOpenStudio(WallpaperDraft.PICK_PHOTO)
 
     val featuredPresets = remember { WallpaperPreset.entries.filter { it.isFeatured } }
     val shaderPresets = remember { WallpaperPreset.entries.filter { !it.isFeatured && it.hasShaderStudio } }
-    val minimalPresets = remember { WallpaperPreset.entries.filter { !it.isFeatured && !it.hasShaderStudio } }
+    val morePresets = remember { WallpaperPreset.entries.filter { !it.isFeatured && !it.hasShaderStudio } }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -397,7 +366,7 @@ fun WallpaperGallerySection(
                 blackHoleConfig = blackHoleConfig,
                 orbitalConfig = orbitalConfig,
                 shaderConfigs = shaderConfigs,
-                onCustomize = onOpenStudio,
+                onCustomize = { onOpenStudio(selectedPreset?.id.orEmpty()) },
                 onApply = {
                     scope.launch {
                         isApplying = true
@@ -426,7 +395,7 @@ fun WallpaperGallerySection(
         item(key = "header-featured") {
             GallerySectionHeader(
                 title = "Featured",
-                subtitle = "Earth, space and animated portraits",
+                subtitle = "Nature, ink, space, cars and more",
                 count = featuredPresets.size,
             )
         }
@@ -472,15 +441,15 @@ fun WallpaperGallerySection(
             }
         }
 
-        // 4. Minimal & Static Backdrops
+        // 4. More wallpapers
         item(key = "header-minimal") {
             GallerySectionHeader(
-                title = "Minimal & Static",
-                subtitle = "Crafted for Liquid Glass widgets",
-                count = minimalPresets.size,
+                title = "More Wallpapers",
+                subtitle = "Live scenes and static backgrounds",
+                count = morePresets.size,
             )
         }
-        minimalPresets.chunked(2).forEachIndexed { rowIdx, pair ->
+        morePresets.chunked(2).forEachIndexed { rowIdx, pair ->
             item(key = "grid-minimal-row-$rowIdx") {
                 WallpaperPortraitPairRow(
                     presets = pair,
@@ -510,9 +479,7 @@ fun WallpaperGallerySection(
                 wallpaperDim = wallpaperDim,
                 onOpenOrPick = {
                     if (hasWallpaperPhoto) {
-                        selectedPreset = null
-                        WeatherPrefs.setWallpaperPreset(context, null)
-                        onOpenStudio()
+                        onOpenStudio("")
                     } else {
                         launchPhotoPicker()
                     }

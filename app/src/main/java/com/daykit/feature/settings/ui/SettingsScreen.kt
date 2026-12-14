@@ -74,20 +74,31 @@ fun SettingsScreen(
     val sections = listOf(
         "Security" to listOf(
             SettingsLink(
-                "Security & Privacy",
+                "Lock & Privacy",
                 listOf(
-                    "Change Master PIN or Password", "Fingerprint Unlock", "Auto-Lock", "Screenshot Protection",
-                    "Hide in Recents", "Clear Copied Secrets", "Clipboard", "Re-lock Locked Apps",
-                    "Uninstall Protection", "Anti-theft Protection", "Failed Unlock Attempts",
-                    "Reset DayKit", "Forgot Master PIN",
+                    "Security & Privacy", "Change Master PIN or Password", "Fingerprint Unlock", "Key Store Lock",
+                    "Auto-Lock", "Screenshot Protection", "Hide in Recents", "Clear Copied Secrets", "Clipboard",
+                    "Re-lock Locked Apps", "Uninstall Protection", "Anti-theft Protection",
+                    "Failed Unlock Attempts", "Reset DayKit", "Forgot Master PIN",
                 ),
                 Icons.Rounded.Shield, accents.indigo, onOpenSecurity,
             ),
             SettingsLink(
-                "How Secure Is DayKit?",
+                "Backup & Restore",
+                listOf("Backup password", "Google Drive", "Automatic backups", "What's included", "Restore", "Local file"),
+                Icons.Rounded.CloudUpload, accents.blue, onOpenBackupRestore,
+            ),
+            SettingsLink(
+                "Data & Storage",
+                listOf("Storage usage", "Export Expenses", "Export Notes"),
+                Icons.Rounded.Storage, accents.teal, onOpenDataStorage,
+            ),
+            SettingsLink(
+                "Overview",
                 listOf(
-                    "Encryption", "AES-256", "Argon2id", "SQLCipher", "StrongBox", "Hardware binding",
-                    "Master key", "Zero-knowledge", "Hackable", "Google account", "Forgot key",
+                    "How Secure Is DayKit?", "Encryption", "AES-256", "Argon2id", "SQLCipher", "StrongBox",
+                    "Hardware binding", "Master key", "Credential migration", "Key Store lock", "Verify backup",
+                    "Trial restore", "Forgot key",
                 ),
                 Icons.Rounded.VerifiedUser, accents.green, onOpenHowSecure,
             ),
@@ -95,28 +106,20 @@ fun SettingsScreen(
         "Preferences" to listOf(
             SettingsLink(
                 "General",
-                listOf("Currency", "First Day of Week", "Time Format", "24-hour clock", "Open On"),
+                listOf("Currency", "First Day of Week", "Time Format", "24-hour clock", "Navigation Bar Tab", "Open On"),
                 Icons.Rounded.Tune, accents.blue, onOpenGeneral,
             ),
             SettingsLink("Appearance", listOf("Theme", "Dark mode", "Haptic feedback"), Icons.Rounded.Palette, accents.orange, onOpenAppearance),
             SettingsLink("Home Screen", listOf("Show tools", "Hide tools", "Reorder tools", "Card size", "Columns", "Banners", "Spotlight banners"), Icons.Rounded.GridView, accents.green, onOpenHomeLayout),
             SettingsLink(
                 "Notifications & Permissions",
-                listOf("Full-Screen Alarm", "Snooze Length", "Sound & Vibration", "Permissions", "Usage Access", "Overlay", "Exact alarms"),
+                listOf("Full-Screen Alarm", "Snooze Length", "Sound & Vibration", "Notification Center", "Focus Session Complete", "Routines & Daily Limits", "Backup Status", "Front Camera Edge Light", "Permissions", "Usage Access", "Display Over Other Apps", "Overlay", "Alarms & Reminders", "Exact alarms", "Full-Screen Alerts", "Unrestricted Battery", "Battery"),
                 Icons.Rounded.NotificationsActive, accents.pink, onOpenNotifications,
             ),
         ),
-        "Data" to listOf(
-            SettingsLink(
-                "Backup & Restore",
-                listOf("Backup password", "Google Drive", "Automatic backups", "What's included", "Restore", "Local file"),
-                Icons.Rounded.CloudUpload, accents.blue, onOpenBackupRestore,
-            ),
-            SettingsLink("Data & Storage", listOf("Storage usage", "Export Expenses", "Export Notes"), Icons.Rounded.Storage, accents.teal, onOpenDataStorage),
-        ),
-        "About" to listOf(
-            SettingsLink("About DayKit", listOf("Version"), Icons.Rounded.Info, accents.blue, onOpenAboutApp),
-            SettingsLink("Privacy Policy", emptyList(), Icons.Rounded.Policy, accents.green, onOpenPrivacyPolicy),
+        "App" to listOf(
+            SettingsLink("About", listOf("About DayKit", "Version", "Build number"), Icons.Rounded.Info, accents.blue, onOpenAboutApp),
+            SettingsLink("Privacy Policy", listOf("Data retention", "Data sharing", "Privacy contact"), Icons.Rounded.Policy, accents.green, onOpenPrivacyPolicy),
         ),
     )
 

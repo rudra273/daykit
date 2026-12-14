@@ -52,26 +52,37 @@ internal object VelvetWallpaper {
     private const val TAU = (2 * PI).toFloat()
     private val blinks = floatArrayOf(53f, 164f, 176f, 298f, 386f)
 
-    private class Layers(private val context: Context, sample: Int) {
-        private val options = BitmapFactory.Options().apply { inSampleSize = sample; inMutable = true }
-        private fun decode(id: Int) = BitmapFactory.decodeResource(context.resources, id, options)
-        val moon = decode(R.drawable.velvet_moon)
-        // The cutout has near-transparent residue outside the silhouette. Clear it once
-        // before mesh filtering so breathing cannot shift speckles over the fixed moon.
-        val character = decode(R.drawable.velvet_character).apply {
-            val row = IntArray(width)
-            for (y in 0 until height) {
-                getPixels(row, 0, width, 0, y, width, 1)
-                for (x in row.indices) if (Color.alpha(row[x]) < 14) row[x] = 0
-                setPixels(row, 0, width, 0, y, width, 1)
-            }
+    private class Layers(
+        val moon: Bitmap,
+        val character: Bitmap,
+        val eyes: Bitmap,
+    )
+
+    private fun decodeLayer(context: Context, id: Int): Bitmap? {
+        val options = BitmapFactory.Options().apply { inPremultiplied = false }
+        return BitmapFactory.decodeResource(context.resources, id, options)?.apply {
+            setPremultiplied(true)
         }
-        val eyes = if (sample == 1) decode(R.drawable.velvet_blinks) else null
     }
 
     @Volatile private var layers: Layers? = null
-    private fun fullSize(context: Context): Layers = layers ?: synchronized(this) {
-        layers ?: Layers(context.applicationContext, 1).also { layers = it }
+    @Volatile private var cachedThumb: Bitmap? = null
+
+    private fun fullSize(context: Context): Layers? = layers ?: synchronized(this) {
+        layers ?: run {
+            val app = context.applicationContext
+            val moon = BitmapFactory.decodeResource(app.resources, R.drawable.velvet_moon) ?: return@run null
+            val character = decodeLayer(app, R.drawable.velvet_character) ?: return@run null
+            val eyes = decodeLayer(app, R.drawable.velvet_blinks) ?: return@run null
+            Layers(moon, character, eyes).also { layers = it }
+        }
+    }
+
+    private fun thumbBitmap(context: Context): Bitmap? = cachedThumb ?: synchronized(this) {
+        cachedThumb ?: BitmapFactory.decodeResource(
+            context.applicationContext.resources,
+            R.drawable.velvet_thumb,
+        )?.also { cachedThumb = it }
     }
 
     private class Tools {
@@ -116,8 +127,15 @@ internal object VelvetWallpaper {
 
     fun draw(context: Context, canvas: Canvas, width: Float, height: Float, seconds: Float,
              effects: Set<VelvetEffect>, thumbnail: Boolean) {
-        val art = if (thumbnail) Layers(context, 4) else fullSize(context)
         val pen = tools.get()!!
+        // Keep the exact original gallery render without decoding both full-size layers.
+        if (thumbnail && width == 220f && height == 340f) {
+            val thumb = thumbBitmap(context) ?: return
+            pen.dest.set(0f, 0f, width, height)
+            canvas.drawBitmap(thumb, null, pen.dest, pen.bitmap)
+            return
+        }
+        val art = fullSize(context) ?: return
         val scale = max(width / W, height / H)
         val save = canvas.save()
         canvas.clipRect(0f, 0f, width, height)
@@ -138,7 +156,7 @@ internal object VelvetWallpaper {
         if (!thumbnail) {
             val stage = if (VelvetEffect.BLINK in effects) blinkStage(seconds) else 0
             val lift = 1.45f * breath
-            if (stage > 0) pen.blink(canvas, requireNotNull(art.eyes), (stage - 1) * 152, lift)
+            if (stage > 0) pen.blink(canvas, art.eyes, (stage - 1) * 152, lift)
             if (VelvetEffect.GLOW in effects && stage == 0) {
                 pen.light.alpha = (137 + 70 * cos(3*a)).roundToInt()
                 pen.glow(canvas, 361f, 194f, 41f)

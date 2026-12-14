@@ -159,7 +159,7 @@ fun DnsManagerScreen(
     }
 
     fun saveCustomHost(label: String, hostname: String) {
-        val cleanHost = hostname.trim().lowercase()
+        val cleanHost = hostname.trim().lowercase(java.util.Locale.ROOT)
         if (!isValidPrivateDnsHost(cleanHost)) return
         val cleanLabel = label.trim().ifBlank { cleanHost }
         val updated = listOf(SavedCustomDns(cleanLabel, cleanHost)) +
@@ -302,7 +302,7 @@ fun DnsManagerScreen(
                         val customDnsError = customDns.isNotBlank() && !customDnsValid
                         AppTextField(
                             value = customDns,
-                            onValueChange = { customDns = it.trim().lowercase() },
+                            onValueChange = { customDns = it.trim().lowercase(java.util.Locale.ROOT) },
                             placeholder = "abc123.dns.nextdns.io",
                             label = "Provider hostname",
                             isError = customDnsError,
@@ -738,7 +738,7 @@ private val IPV4_REGEX = Regex("^\\d{1,3}(?:\\.\\d{1,3}){3}$")
 
 /** Validates an RFC-1123 Private DNS (DoT) hostname — Android requires a domain name, not an IP or URL. */
 internal fun isValidPrivateDnsHost(host: String): Boolean {
-    val trimmed = host.trim().lowercase()
+    val trimmed = host.trim().lowercase(java.util.Locale.ROOT)
     if (trimmed.isEmpty() || trimmed.length > 253 || '.' !in trimmed || IPV4_REGEX.matches(trimmed)) {
         return false
     }

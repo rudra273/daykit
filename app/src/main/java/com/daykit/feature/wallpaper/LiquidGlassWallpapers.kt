@@ -46,6 +46,23 @@ enum class WallpaperPreset(
         isDark = true,
         isFeatured = true,
     ),
+    LIVE_ONE_DAY(
+        id = "live_one_day",
+        title = "ONE DAY",
+        subtitle = "Live · Daily motivation",
+        isLive = true,
+        isDark = true,
+        isFeatured = true,
+    ),
+    LIVE_MIDNIGHT_GARAGE(
+        id = "live_midnight_garage",
+        title = "Midnight Garage",
+        subtitle = "Live · Black fastback",
+        isLive = true,
+        isDark = true,
+        isFeatured = true,
+    ),
+    LIVE_GHOST_SAMURAI("live_ghost_samurai", "Ghost Samurai", "Live · Ink and fire", true, true, true),
     LIVE_VELVET(
         id = "live_velvet",
         title = "Velvet",
@@ -54,6 +71,16 @@ enum class WallpaperPreset(
         isDark = true,
         isFeatured = true,
     ),
+    LIVE_MIDNIGHT_SIGNAL(
+        id = "live_midnight_signal",
+        title = "Midnight Signal",
+        subtitle = "Live · Neon DJ",
+        isLive = true,
+        isDark = true,
+    ),
+    LIVE_KOI("live_koi", "Koi", "Live · Interactive ink", true, false),
+    LIVE_DEEP_BLUE("live_deep_blue", "Deep Blue", "Live · Ocean depths", true, true),
+    LIVE_SILENT_PEAKS("live_silent_peaks", "Silent Peaks", "Live · Alpine sunrise", true, true),
     LIVE_FLUTED_PRISM(
         id = "live_fluted_prism",
         title = "Fluted Prism",
@@ -199,10 +226,27 @@ object LiquidGlassWallpaperRenderer {
         weatherIntensity: Float = 0.58f,
         weatherWind: Float = 0.25f,
         isNight: Boolean = false,
+        sceneMotion: Set<SceneMotion>? = null,
+        pond: KoiPond? = null,
+        garageEffects: Set<GarageEffect> = GarageEffect.defaults,
         velvetEffects: Set<VelvetEffect> = VelvetEffect.defaults,
+        signalEffects: Set<SignalEffect> = SignalEffect.defaults,
+        signalPlaying: Boolean = true,
     ) {
         if (width <= 0f || height <= 0f) return
         when (preset) {
+            WallpaperPreset.LIVE_MIDNIGHT_SIGNAL -> MidnightSignal.draw(
+                requireNotNull(context), canvas, width, height, timeSeconds, signalEffects, signalPlaying,
+            )
+            WallpaperPreset.LIVE_ONE_DAY -> OneDayRenderer.draw(canvas, width, height, timeSeconds, nowUtcMillis)
+            WallpaperPreset.LIVE_GHOST_SAMURAI, WallpaperPreset.LIVE_DEEP_BLUE,
+            WallpaperPreset.LIVE_SILENT_PEAKS, WallpaperPreset.LIVE_KOI -> ScenicWallpapers.draw(
+                requireNotNull(context), canvas, preset, width, height, timeSeconds,
+                sceneMotion ?: SceneMotion.groups.getValue(preset).toSet(), pond,
+            )
+            WallpaperPreset.LIVE_MIDNIGHT_GARAGE -> MidnightGarage.draw(
+                requireNotNull(context), canvas, width, height, timeSeconds, garageEffects,
+            )
             WallpaperPreset.LIVE_VELVET -> VelvetWallpaper.draw(
                 requireNotNull(context), canvas, width, height, timeSeconds,
                 velvetEffects, thumbnail = width <= 240f && height <= 360f,
@@ -271,7 +315,12 @@ object LiquidGlassWallpaperRenderer {
         weatherIntensity: Float = 0.58f,
         weatherWind: Float = 0.25f,
         isNight: Boolean = false,
+        sceneMotion: Set<SceneMotion>? = null,
+        pond: KoiPond? = null,
+        garageEffects: Set<GarageEffect> = GarageEffect.defaults,
         velvetEffects: Set<VelvetEffect> = VelvetEffect.defaults,
+        signalEffects: Set<SignalEffect> = SignalEffect.defaults,
+        signalPlaying: Boolean = true,
     ): Bitmap {
         val safeW = width.coerceAtLeast(1)
         val safeH = height.coerceAtLeast(1)
@@ -296,7 +345,12 @@ object LiquidGlassWallpaperRenderer {
             weatherIntensity = weatherIntensity,
             weatherWind = weatherWind,
             isNight = isNight,
+            sceneMotion = sceneMotion,
+            pond = pond,
+            garageEffects = garageEffects,
             velvetEffects = velvetEffects,
+            signalPlaying = signalPlaying,
+            signalEffects = signalEffects,
         )
         return bmp
     }

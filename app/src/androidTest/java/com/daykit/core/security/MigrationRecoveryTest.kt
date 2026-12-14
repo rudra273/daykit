@@ -213,6 +213,49 @@ class MigrationRecoveryTest {
         } finally { clear() }
     }
 
+    @Test
+    fun staleLegacyVerifierRecoversEvenAfterFourPriorFailures() {
+        seed(old, CredentialKind.Password)
+        try {
+            // Simulate an interrupted pre-1.4.0 change: wrapped MSK uses `replacement`,
+            // while legacy verifier prefs still expect `old`.
+            val legacy = Session(null)
+            assertTrue(legacy.keys.rewrap(old.toCharArray(), replacement.toCharArray()))
+            legacy.keys.lock()
+
+            var nowWall = 1_700_000_000_000L
+            var nowMono = 10_000L
+            val store = CredentialEnvelopeStore(context, name)
+            val keys = SensitiveKeyManager(context, hasher, binding, "$name.keys", store)
+            val repo = CredentialRepository(
+                context = context,
+                passwordHasher = hasher,
+                hardwareBinding = binding,
+                clock = { nowWall },
+                monotonicClock = { nowMono },
+                prefsName = "$name.repo",
+                envelope = store,
+            )
+
+            // 4 wrong guesses reach FREE_ATTEMPTS; 5th guess triggers LockedOut.
+            repeat(4) { assertEquals(PinVerifyResult.Wrong, unlockWithMasterPin(repo, keys, "wrong guess $it")) }
+            assertTrue(unlockWithMasterPin(repo, keys, "wrong guess 4") is PinVerifyResult.LockedOut)
+
+            // While lockout is still active, even the correct credential must wait.
+            assertTrue(unlockWithMasterPin(repo, keys, replacement) is PinVerifyResult.LockedOut)
+
+            // Once lockout expires, the real new credential must recover via MSK unwrap.
+            nowWall += 60_000L
+            nowMono += 60_000L
+            assertEquals(PinVerifyResult.Success, unlockWithMasterPin(repo, keys, replacement))
+            assertEquals(0L, repo.lockoutRemainingMillis())
+            assertTrue(keys.isUnlocked())
+            val bytes = fixture.readBytes()
+            val payload = CipherPayload(bytes.copyOfRange(12, bytes.size), bytes.copyOfRange(0, 12))
+            assertEquals("saved test record", SessionValueCipher(keys).decryptString(payload, "record"))
+        } finally { clear() }
+    }
+
     /** Explicit two-process run only. The normal suite never terminates instrumentation. */
     @Test
     fun processBoundary() {

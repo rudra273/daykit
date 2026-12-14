@@ -153,7 +153,7 @@ object DeviceStepCounter {
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .clear()
-            .apply()
+            .commit()
     }
 
     /** Pure delta step math (handles first reading and mid-session device reboot). */
